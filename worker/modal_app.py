@@ -461,6 +461,10 @@ class ScriptWriter:
     def _write(self, title: str, offer: str, idea: str, subject: str, n: int, talk: bool = False,
                product_name: str = "", product_desc: str = "", person_desc: str = "", cta_line: str = "") -> dict:
         ugc = subject != "product"  # a person is on screen: use the UGC creator style
+        # Quoted spoken words go into the scenes word for word later (see _exact_lines), so the writer
+        # doesn't need them. Leaving them in made it copy the quotes into its JSON unescaped, and the
+        # reply couldn't be read ("Script model returned no scenes").
+        idea = re.sub(r'[\u201c"]([^\u201d"]{12,})[\u201d"]', "their line", idea or "")
         if ugc:
             # Learned from Daniel's 4 reference UGC videos (skin oil, tumbler, blender, handbag):
             # real creators filming themselves on a phone at home, not a polished commercial.
@@ -657,6 +661,13 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                 break
             print(f"script try {attempt + 1} not usable (short line={short}, echoed={echoed}, "
                   f"no first_frame={missing})", flush=True)
+        if not scenes and idea.strip():
+            # Last resort: the customer's own scene-by-scene idea becomes the shot prompts.
+            parts = [x.strip(" .") for x in re.split(r"\bScene\s*\d+\s*:", idea) if x.strip(" .")] or [idea.strip()]
+            extra = " ".join(x for x in (person_desc, product_desc) if x)
+            scenes = [{"prompt": f"{re.sub(r'says? their line', 'talks to the camera.', x)}. {extra}".strip(),
+                       "caption": "", "line": ""} for x in parts][:n]
+            print(f"script writer failed 3 times, using the customer's idea as {len(scenes)} scene(s)", flush=True)
         if not scenes:
             raise ValueError("Script model returned no scenes")
         if needs_frame and (_echoed(scenes[0].get("first_frame"))
