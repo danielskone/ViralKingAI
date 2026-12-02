@@ -156,6 +156,24 @@ VOICE_STYLE = {  # Kokoro voice id -> how LTX should make the voice sound
 }
 
 
+def _silent_prompt(prompt: str) -> str:
+    """Scene prompt for a clip with no speech (silent or narrator scenes), rendered by the fast LTX model."""
+    clean = re.sub(r"[\"“][^\"”]*[\"”]", "", prompt).strip()
+    return (f"{clean.rstrip(' .')}{SHARP}. Nobody talks: mouths stay relaxed or softly smiling, no speaking, "
+            "no lip movement. The audio is only quiet, soft room tone, with no voices and no music.")
+
+
+def _strip_audio(video: bytes) -> bytes:
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        src, out = f"{d}/in.mp4", f"{d}/out.mp4"
+        open(src, "wb").write(video)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-an", "-c:v", "copy", out], check=True)
+        return open(out, "rb").read()
+
+
 def _voice_prompt(prompt: str, line: str, voice: str) -> str:
     """Scene prompt + the exact words, written the way LTX-2 captions describe sound."""
     male = len(voice) > 1 and voice[1] == "m"
@@ -1398,6 +1416,21 @@ def make_scene(job_id: str):
             except Exception as le:  # noqa: BLE001
                 print(f"voice video failed, using the backup engine: {le!r}", flush=True)
                 _stage(sb, job_id, f"voice video failed ({le!r})"[:200] + ", using backup", t0)
+                data = None
+        if data is None and os.environ.get("SILENT_ENGINE", "ltx") == "ltx":
+            # Cheapest path for clips nobody talks in (silent or narrator scenes): the 8-step LTX
+            # model takes ~2-4 minutes on the GPU, where Wan's 35 guided steps took ~15-18 minutes
+            # (about $1.10 a scene). Its own audio is dropped; narrator scenes get the voice-over below.
+            _stage(sb, job_id, "animating", t0)
+            try:
+                call = VoiceVideo().render.spawn(_silent_prompt(inp["prompt"]), w, h, png)
+                try:
+                    data = _strip_audio(call.get(timeout=max(120, min(1500, VIDEO_TIMEOUT - (time.time() - t0) - 1500))))
+                except BaseException:
+                    call.cancel()
+                    raise
+            except Exception as se:  # noqa: BLE001
+                print(f"fast silent render failed, using Wan: {se!r}", flush=True)
                 data = None
         if data is None:
             data = VideoGenerator().animate.remote(inp["prompt"], w, h, png, t0,
