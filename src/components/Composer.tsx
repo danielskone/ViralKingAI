@@ -313,10 +313,12 @@ export default function Composer({ products, avatars, userId }: { products: Item
   const [voice, setVoice] = useState("af_heart");
   const [cta, setCta] = useState(DEFAULT_CTA);
   const [caption, setCaption] = useState<{ title: string; sub: string } | null>(null);
+  const [narrator, setNarrator] = useState(false);
   const pickScript = (s: UgcScript) => {
     setIdea(s.text);
     setScenes(s.scenes);
     setCaption(s.caption ?? null);
+    setNarrator(!!s.narrator);
     if (s.silent) setVoice("");
     else if (!voice) setVoice("af_heart");
   };
@@ -344,6 +346,7 @@ export default function Composer({ products, avatars, userId }: { products: Item
       <input type="hidden" name="model_shot" value={product && modelShot ? "on" : ""} />
       <input type="hidden" name="voice" value={voice} />
       <input type="hidden" name="cta" value={cta} />
+      <input type="hidden" name="narrator" value={voice && narrator ? "on" : ""} />
       <input type="hidden" name="caption_title" value={caption?.title ?? ""} />
       <input type="hidden" name="caption_sub" value={caption?.sub ?? ""} />
       <textarea
@@ -363,6 +366,12 @@ export default function Composer({ products, avatars, userId }: { products: Item
         <Dropdown icon={<Layers className="h-4 w-4" />} label="Scenes" options={SCENES} value={scenes} onChange={setScenes} />
         <Dropdown icon={<Mic className="h-4 w-4" />} label="Voice" options={VOICE_OPTS} value={voice} onChange={setVoice} />
         {voice && <Dropdown icon={<Sparkle className="h-4 w-4" />} label="Call to action" options={CTA_OPTIONS} value={cta} onChange={setCta} />}
+        {voice && (product || avatar) && (
+          <button type="button" onClick={() => setNarrator(!narrator)} title="A voice-over reads the lines while the person just acts (no talking on camera)"
+            className={"chip" + (narrator ? " chip-on" : "")}>
+            <Mic className="h-4 w-4" /> Narrator
+          </button>
+        )}
         <button type="button" onClick={editCaption} title="Words that stay on screen for the whole video" className={"chip max-w-[14rem]" + (caption ? " chip-on" : "")}>
           <Plus className="h-4 w-4 shrink-0" /> <span className="truncate">{caption ? `Caption: ${caption.title}` : "Caption"}</span>
         </button>

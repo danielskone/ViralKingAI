@@ -459,13 +459,14 @@ class ScriptWriter:
         ).strip()
 
     def _write(self, title: str, offer: str, idea: str, subject: str, n: int, talk: bool = False,
-               product_name: str = "", product_desc: str = "", person_desc: str = "", cta_line: str = "") -> dict:
+               product_name: str = "", product_desc: str = "", person_desc: str = "", cta_line: str = "",
+               narrator: bool = False) -> dict:
         ugc = subject != "product"  # a person is on screen: use the UGC creator style
         # Quoted spoken words go into the scenes word for word later (see _exact_lines), so the writer
         # doesn't need them. Leaving them in made it copy the quotes into its JSON unescaped, and the
         # reply couldn't be read ("Script model returned no scenes").
         idea = re.sub(r'[\u201c"]([^\u201d"]{12,})[\u201d"]', "their line", idea or "")
-        if ugc and not talk:
+        if ugc and (not talk or narrator):
             # Silent videos with a person: learned from Daniel's lifestyle-commercial reference
             # (2026-12-01, a neck massager listing video). Calm, real people, problem -> relief,
             # hands-on detail shots, cuts every 1-3 s, everything tack sharp.
@@ -620,7 +621,21 @@ class ScriptWriter:
             "scene = the verdict. Copy the style only: every word must be about THIS product and what you can "
             "see in its photo, never the example products."
         )
-        if talk and subject != "product":
+        if talk and narrator:
+            # Learned from Daniel's massager reference: the people just live their day while a
+            # warm narrator talks over the shots, one short line per shot.
+            talk_rule = (
+                "A warm, friendly narrator speaks over the video; the people on screen never talk or move their "
+                "lips. For each scene also write \"line\": the voice-over for that shot, 6-11 words, said in "
+                "about 4 seconds. Write it like a top Amazon product video: scene 1 asks a question about the "
+                "everyday problem (\"Looking for relief from neck pain?\", \"Tired of cold coffee?\"); "
+                "the next scene introduces the product by what it is; middle scenes each name ONE benefit you "
+                "can see in that shot (\"Control the speed and power.\", \"Sink into a relaxing massage before "
+                "bed.\") or a short \"No more ...\" line; the last scene is the call to action "
+                "(\"Get yours or gift it to a loved one today.\"). Plain, confident, no hype words, no prices. "
+                + cta_rule
+            )
+        elif talk and subject != "product":
             same_person = (
                 " Every scene starts from the same photo of this person, so describe the SAME person "
                 "(same face, hair and clothes) in every prompt; only the expression, gestures and camera "
@@ -686,7 +701,7 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                 print(f"script reply was not JSON (try {attempt + 1}): {pe!r}", flush=True)
                 continue
             scenes = [s for s in data.get("scenes", []) if s.get("prompt")][:n]
-            short = talk and any(len((s.get("line") or "").split()) < 8 for s in scenes)
+            short = talk and any(len((s.get("line") or "").split()) < (5 if narrator else 8) for s in scenes)
             echoed = any(_echoed(s.get("first_frame")) for s in scenes)
             # Without first_frame there is no "person holding the product" photo, and the scene
             # would start from the bare product photo instead.
@@ -715,11 +730,15 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
             s.pop("first_frame", None)
         if talk:
             for i, s in enumerate(scenes):
-                if len((s.get("line") or "").split()) < 8:
+                if len((s.get("line") or "").split()) < (5 if narrator else 8):
                     # Last resort: a natural line in the reference style, so the voice fills the shot.
                     last = i == len(scenes) - 1
-                    s["line"] = ("Okay, I honestly can't stop using these, they're even better in person."
-                                 if not last else "Honestly, I'm obsessed with these, they're even better in person.")
+                    if narrator:
+                        s["line"] = ("Get yours or gift it to a loved one today." if last
+                                     else "Made for real life, and it shows.")
+                    else:
+                        s["line"] = ("Okay, I honestly can't stop using these, they're even better in person."
+                                     if not last else "Honestly, I'm obsessed with these, they're even better in person.")
         cta = (data.get("cta") or "").strip()
         if talk and cta_line:
             # The customer picked the exact call to action: make sure it ends the video word for word.
@@ -768,6 +787,8 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                 model_shot = bool(inp.get("model_shot")) and bool(first_image)
                 subject = ("product_model" if model_shot else "product") if first_image else "none"
             voice = inp.get("voice") or None
+            # Narrator: a voice-over reads the lines while the people on screen just act.
+            narrator = bool(voice) and bool(inp.get("narrator")) and subject != "product"
             product_desc = ""
             if product:
                 try:
@@ -787,7 +808,7 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                 except Exception as pe:  # noqa: BLE001
                     print(f"could not describe the avatar photo: {pe!r}", flush=True)
             script = self._write(project["title"], project.get("offer_description") or "", idea, subject, n,
-                                 talk=bool(voice), product_name=(inp.get("product_name") or "").strip()[:120],
+                                 talk=bool(voice), narrator=narrator, product_name=(inp.get("product_name") or "").strip()[:120],
                                  product_desc=product_desc, person_desc=person_desc,
                                  cta_line=(inp.get("cta_line") or "").strip()[:120])
             script["product"] = product_desc
@@ -827,6 +848,7 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                         "model_shot": (scene.get("first_frame") or None) if (i == 0 and model_shot) else None,
                         "line": (scene.get("line") or "").strip() if voice else "",
                         "voice": voice,
+                        "narrator": narrator,
                         # The last scene ends on the customer's real product photo with the call to action.
                         # UGC style ends on the creator holding the product, not a still photo card.
                         "end_card": (product if (product and not model_shot and i == len(script["scenes"]) - 1)
@@ -1271,7 +1293,10 @@ def make_scene(job_id: str):
             image.save(buf, "PNG")
             png = buf.getvalue()
         data, voice_mode = None, None
-        if inp.get("voice") and inp.get("line") and os.environ.get("VOICE_ENGINE", "ltx") != "classic":
+        narrate_it = bool(inp.get("narrator") and inp.get("voice") and inp.get("line"))
+        if narrate_it:
+            voice_mode = "narrator"  # silent picture first, the voice-over is added below
+        elif inp.get("voice") and inp.get("line") and os.environ.get("VOICE_ENGINE", "ltx") != "classic":
             # Best quality: picture and voice made together, so the lips really match.
             _stage(sb, job_id, "animating with voice", t0)
             try:
@@ -1290,6 +1315,13 @@ def make_scene(job_id: str):
                 data = None
         if data is None:
             data = VideoGenerator().animate.remote(inp["prompt"], w, h, png, t0)
+        if narrate_it:
+            _stage(sb, job_id, "adding the narrator", t0)
+            try:
+                data = narrate.remote(data, inp["line"], inp["voice"])
+            except Exception as ne:  # noqa: BLE001
+                print(f"narrator failed, keeping the silent clip: {ne!r}", flush=True)
+                voice_mode = "failed"
 
         if voice_mode is None and inp.get("voice") and inp.get("line"):
             # Give the avatar a voice and sync their lips. If anything goes wrong the
@@ -1400,6 +1432,40 @@ def _tolerate_missing_faces(pipeline_cls):
 # and the GPU shuts off 20 s after the last line instead of idling for a minute.
 @app.cls(gpu=["L40S", "A10G", "L4"], image=talk_image, volumes={MODELS_DIR: models},
          timeout=2400, scaledown_window=20, max_containers=2)
+@app.function(image=talk_image, volumes={MODELS_DIR: models}, cpu=2, memory=4096, timeout=600)
+def narrate(video_mp4: bytes, line: str, voice: str) -> bytes:
+    """Voice-over: reads the line in the chosen voice over the clip (no lip sync). Runs on a CPU."""
+    import subprocess
+    import tempfile
+
+    import numpy as np
+    import soundfile as sf
+    from kokoro import KPipeline
+
+    pipe = KPipeline(lang_code=voice[0] if voice[:1] in ("a", "b") else "a")
+    with tempfile.TemporaryDirectory() as d:
+        src, wav, out = f"{d}/in.mp4", f"{d}/voice.wav", f"{d}/out.mp4"
+        open(src, "wb").write(video_mp4)
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", src],
+                               capture_output=True, text=True)
+        length = float(probe.stdout.strip() or TALK_SECONDS)
+
+        def synth(speed):
+            parts = [np.asarray(a, dtype=np.float32) for _, _, a in pipe(line, voice=voice, speed=speed)]
+            return np.concatenate(parts) if parts else np.zeros(1, np.float32)
+
+        audio = synth(1.0)
+        limit = length - 0.6
+        if len(audio) / 24000 > limit:
+            audio = synth(min(1.35, len(audio) / 24000 / limit))
+        audio = np.concatenate([np.zeros(int(0.3 * 24000), np.float32), audio])
+        audio = np.pad(audio, (0, max(0, int(length * 24000) - len(audio))))[:int(length * 24000)]
+        sf.write(wav, audio, 24000)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-i", wav, "-map", "0:v:0", "-map", "1:a:0",
+                        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", out], check=True)
+        return open(out, "rb").read()
+
+
 class Talker:
     @modal.enter()
     def load(self):

@@ -3,7 +3,7 @@
  * so the worker uses it word for word, and is 8 words or fewer, so each scene is 5 seconds.
  * `caption` stays on screen for the whole video (a call to action like "Comment LINK").
  */
-export type UgcScript = { label: string; hint: string; scenes: number; text: string; caption?: { title: string; sub: string }; silent?: boolean };
+export type UgcScript = { label: string; hint: string; scenes: number; text: string; caption?: { title: string; sub: string }; silent?: boolean; narrator?: boolean };
 
 const SHOT_END = "Bright cozy home, soft window light, handheld phone-style UGC shot.";
 const two = (hook: string, cta: string) =>
@@ -17,6 +17,13 @@ const three = (hook: string, demo: string, cta: string) =>
   `Scene 3: they step back, smile, hold the product up and say "${cta}" ${SELFIE_END}`;
 
 export const UGC_SCRIPTS: UgcScript[] = [
+  { label: "Narrator commercial", hint: "25 s · 5 scenes · voice-over, like a top Amazon video", scenes: 5, narrator: true,
+    text: "Scene 1: in a bright modern living room, the person feels the everyday problem this product solves, a small relatable moment, and the narrator says \"Tired of dealing with this every single day?\" " +
+      "Scene 2: they pick up the product and start using it, slow push-in toward their hands so the details show, narrator: \"Meet the easy fix you'll actually use.\" " +
+      "Scene 3: they lean back on the sofa, close their eyes and relax, the product clearly in use, narrator: \"Just turn it on and finally relax.\" " +
+      "Scene 4: they use it while doing something normal at home, like working on a laptop or reading, narrator: \"No more stress, and no more wasted time.\" " +
+      "Scene 5: they smile, genuinely happy, the product in clear view, narrator: \"Get yours or gift it to someone today!\" " +
+      "Same person, outfit and home in every scene, the person never talks, soft window daylight, tripod or very slow push-in, tack-sharp, realistic skin." },
   { label: "Lifestyle problem to relief", hint: "20 s · 4 scenes · silent, like a top Amazon video", scenes: 4, silent: true,
     text: "Scene 1: in a bright modern living room, the person feels the everyday problem this product solves, a small relatable moment (rubbing a sore neck, sighing, looking tired). " +
       "Scene 2: they pick up the product and start using it, slow push-in toward their hands so the buttons, texture and details show. " +
