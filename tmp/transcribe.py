@@ -16,6 +16,7 @@ def transcribe(audio: bytes) -> str:
 
 @app.local_entrypoint()
 def main():
-    print("TRANSCRIPT START")
-    print(transcribe.remote(open("tmp/ref.ogg", "rb").read()))
-    print("TRANSCRIPT END")
+    for name in ("ugc", "tv"):
+        print(f"TRANSCRIPT {name} START")
+        print(transcribe.remote(open(f"tmp/{name}.ogg", "rb").read()))
+        print(f"TRANSCRIPT {name} END")
