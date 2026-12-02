@@ -314,11 +314,14 @@ export default function Composer({ products, avatars, userId }: { products: Item
   const [cta, setCta] = useState(DEFAULT_CTA);
   const [caption, setCaption] = useState<{ title: string; sub: string } | null>(null);
   const [narrator, setNarrator] = useState(false);
+  const [style, setStyle] = useState("");
   const pickScript = (s: UgcScript) => {
     setIdea(s.text);
     setScenes(s.scenes);
     setCaption(s.caption ?? null);
     setNarrator(!!s.narrator);
+    setStyle(s.style ?? "");
+    if (s.aspect) setAspect(s.aspect);
     if (s.silent) setVoice("");
     else if (!voice) setVoice("af_heart");
   };
@@ -347,6 +350,7 @@ export default function Composer({ products, avatars, userId }: { products: Item
       <input type="hidden" name="voice" value={voice} />
       <input type="hidden" name="cta" value={cta} />
       <input type="hidden" name="narrator" value={voice && narrator ? "on" : ""} />
+      <input type="hidden" name="style" value={style} />
       <input type="hidden" name="caption_title" value={caption?.title ?? ""} />
       <input type="hidden" name="caption_sub" value={caption?.sub ?? ""} />
       <textarea
@@ -370,6 +374,12 @@ export default function Composer({ products, avatars, userId }: { products: Item
           <button type="button" onClick={() => setNarrator(!narrator)} title="A voice-over reads the lines while the person just acts (no talking on camera)"
             className={"chip" + (narrator ? " chip-on" : "")}>
             <Mic className="h-4 w-4" /> Narrator
+          </button>
+        )}
+        {style === "tv" && (
+          <button type="button" onClick={() => setStyle("")} title="Polished TV commercial look with a host. Tap to turn off."
+            className="chip chip-on">
+            <Sparkle className="h-4 w-4" /> TV commercial ✕
           </button>
         )}
         <button type="button" onClick={editCaption} title="Words that stay on screen for the whole video" className={"chip max-w-[14rem]" + (caption ? " chip-on" : "")}>

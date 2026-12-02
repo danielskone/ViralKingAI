@@ -3,7 +3,7 @@
  * so the worker uses it word for word, and is 8 words or fewer, so each scene is 5 seconds.
  * `caption` stays on screen for the whole video (a call to action like "Comment LINK").
  */
-export type UgcScript = { label: string; hint: string; scenes: number; text: string; caption?: { title: string; sub: string }; silent?: boolean; narrator?: boolean };
+export type UgcScript = { label: string; hint: string; scenes: number; text: string; caption?: { title: string; sub: string }; silent?: boolean; narrator?: boolean; style?: "tv"; aspect?: "9:16" | "16:9" | "1:1" };
 
 const SHOT_END = "Bright cozy home, soft window light, handheld phone-style UGC shot.";
 const two = (hook: string, cta: string) =>
@@ -17,6 +17,21 @@ const three = (hook: string, demo: string, cta: string) =>
   `Scene 3: they step back, smile, hold the product up and say "${cta}" ${SELFIE_END}`;
 
 export const UGC_SCRIPTS: UgcScript[] = [
+  // Learned from Daniel's "Viral Attraction" TV commercial (2026-12-02): a host welcomes you by brand name,
+  // walks through how it works step by step ("First... Then... After..."), and ends "below today".
+  { label: "TV commercial", hint: "30 s · 6 scenes · polished host, wide 16:9", scenes: 6, style: "tv", aspect: "16:9",
+    text: "A polished brand TV commercial. Scene 1: the host stands in a bright open-plan glass office, smiles at the camera, welcomes the viewer by the brand name and says they'll show how it works, while glowing gold light trails start circling them. " +
+      "Scene 2: floating glass screens and social icons burst out around the host as they explain the first step. " +
+      "Scene 3: on a clean set washed in warm gold, the host presents the product or service beside them as they explain the next step. " +
+      "Scene 4: the product shown in use on a modern desk or screen, the host gestures toward it and explains what the customer gets. " +
+      "Scene 5: happy customers appear on glowing video-call screens around the host, who names the main benefit. " +
+      "Scene 6: the host smiles and points to the camera with the product in view and gives the call to action ending with the words below today. " +
+      "Same host and outfit in every scene, bright even commercial lighting, smooth slow dolly-in, tack-sharp face." },
+  // Learned from Daniel's Medicube reference (2026-12-02 audio): an 8-second quick result, then the sale.
+  { label: "Quick result + sale", hint: "10 s · 2 scenes · like the Medicube video", scenes: 2,
+    text: "Scene 1: in her bright bedroom, the person flips her hair, holds the product up beside her face toward the camera and says \"I've used these for a month and wow, look!\" " +
+      "Scene 2: she uses the product on her face close to the camera, then smiles and says \"They're having a huge sale, so I'll link it below.\" " +
+      "Arm's-length selfie phone shot, soft window daylight, real UGC creator look, face and product tack sharp." },
   { label: "Narrator commercial", hint: "25 s · 5 scenes · voice-over, like a top Amazon video", scenes: 5, narrator: true,
     text: "Scene 1: in a bright modern living room, the person feels the everyday problem this product solves, a small relatable moment, and the narrator says \"Tired of dealing with this every single day?\" " +
       "Scene 2: they pick up the product and start using it, slow push-in toward their hands so the details show, narrator: \"Meet the easy fix you'll actually use.\" " +
