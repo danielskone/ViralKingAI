@@ -1428,10 +1428,6 @@ def _tolerate_missing_faces(pipeline_cls):
     pipeline_cls.restore_video = restore_video
 
 
-# Lip sync fits in 24 GB, so it runs on mid-range GPUs only (never the pricey A100/H100),
-# and the GPU shuts off 20 s after the last line instead of idling for a minute.
-@app.cls(gpu=["L40S", "A10G", "L4"], image=talk_image, volumes={MODELS_DIR: models},
-         timeout=2400, scaledown_window=20, max_containers=2)
 @app.function(image=talk_image, volumes={MODELS_DIR: models}, cpu=2, memory=4096, timeout=600)
 def narrate(video_mp4: bytes, line: str, voice: str) -> bytes:
     """Voice-over: reads the line in the chosen voice over the clip (no lip sync). Runs on a CPU."""
@@ -1466,6 +1462,10 @@ def narrate(video_mp4: bytes, line: str, voice: str) -> bytes:
         return open(out, "rb").read()
 
 
+# Lip sync fits in 24 GB, so it runs on mid-range GPUs only (never the pricey A100/H100),
+# and the GPU shuts off 20 s after the last line instead of idling for a minute.
+@app.cls(gpu=["L40S", "A10G", "L4"], image=talk_image, volumes={MODELS_DIR: models},
+         timeout=2400, scaledown_window=20, max_containers=2)
 class Talker:
     @modal.enter()
     def load(self):
