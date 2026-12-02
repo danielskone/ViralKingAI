@@ -1182,9 +1182,15 @@ def _queue_scenes(sb, rows: list[dict]):
 
 
 def _echoed(first_frame) -> bool:
-    """True when the writer copied our instruction text instead of writing its own."""
+    """True when the writer copied our instruction text instead of writing its own, or wrote a
+    product-only close-up: the start photo must show the person (whole face) with the product,
+    or the edit model crops off their head and invents new clothes."""
     t = (first_frame or "").lower()
-    return "word image-editing instruction" in t or "40-70 word" in t
+    if "word image-editing instruction" in t or "40-70 word" in t:
+        return True
+    person = re.search(r"\b(person|woman|man|girl|guy|she|he|her|his|they|their|model|creator)\b", t)
+    return bool(t.strip()) and (not person or t.lstrip().startswith(("close-up of the", "close up of the",
+                                                                      "a close-up of the")))
 
 
 def _png(img) -> bytes:
@@ -1196,8 +1202,11 @@ def _png(img) -> bytes:
 def _two_image_instruction(instruction: str) -> str:
     return (
         "Make one photorealistic photo of the person from the first image holding the exact product from "
-        "the second image. Keep the person's face, hair, skin tone and body exactly the same, and keep the "
-        "product's shape, colors, prints and text exactly the same. The person's face appears only once, on "
+        "the second image. Keep the person's face, hair, skin tone and body exactly the same, keep their exact "
+        "outfit, clothes, colors, patterns, shoes and accessories from the first image (never swap them for "
+        "other clothes), and keep the product's shape, colors, prints and text exactly the same. Their whole "
+        "head and face stay fully inside the picture with space above the hair, framed from the waist up, "
+        "facing the camera: never crop the head or face. The person's face appears only once, on "
         "the person: never put a face, photo or person on the product. No split screen, no collage. "
         + instruction
     )
