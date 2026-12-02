@@ -2,7 +2,7 @@
 import modal
 
 app = modal.App("tmp-transcribe")
-image = modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg").pip_install("faster-whisper==1.1.1")
+image = modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg").pip_install("faster-whisper==1.1.1", "requests")
 
 
 @app.function(image=image, cpu=4, memory=4096, timeout=900)
