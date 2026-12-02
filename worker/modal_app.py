@@ -64,11 +64,15 @@ NEGATIVE = (
     "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，"
     "JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，"
     "手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走, "
+    "extra limbs, extra legs, leg rising into frame, object covering the face, "
     "blurry, low quality, distorted, deformed hands, extra fingers, watermark, text, logo artifacts, flicker, "
     "out of focus, blurry face, soft focus, face out of focus, background in focus while face is blurry, "
     "garbled letters, smeared details, low resolution, "
     "cinematic color grading, studio lighting, dramatic lighting, film look, glossy commercial, CGI, plastic skin"
 )
+# TV commercial style (Daniel's "Viral Attraction" reference, 2026-12-02) wants a polished, lit look with
+# glowing graphics, so it drops the anti-commercial terms at the end of NEGATIVE.
+NEGATIVE_TV = NEGATIVE.split(", cinematic color grading")[0]
 # Added to every shot so the face (and lip sync) stays crisp instead of the camera focusing past it.
 # It also pushes every shot toward the real-phone UGC look of Daniel's reference videos.
 SHARP = (", shot on an iPhone, natural daylight, realistic skin texture, sharp focus on the face and the "
@@ -460,13 +464,50 @@ class ScriptWriter:
 
     def _write(self, title: str, offer: str, idea: str, subject: str, n: int, talk: bool = False,
                product_name: str = "", product_desc: str = "", person_desc: str = "", cta_line: str = "",
-               narrator: bool = False) -> dict:
+               narrator: bool = False, style: str = "") -> dict:
         ugc = subject != "product"  # a person is on screen: use the UGC creator style
         # Quoted spoken words go into the scenes word for word later (see _exact_lines), so the writer
         # doesn't need them. Leaving them in made it copy the quotes into its JSON unescaped, and the
         # reply couldn't be read ("Script model returned no scenes").
         idea = re.sub(r'[\u201c"]([^\u201d"]{12,})[\u201d"]', "their line", idea or "")
-        if ugc and (not talk or narrator):
+        tv = style == "tv" and ugc  # the TV look needs a person on screen (a host)
+        if tv:
+            # Learned from Daniel's "Viral Attraction" TV commercial reference (2026-12-02, 37 s, 16:9):
+            # a confident spokesperson in a sharp outfit talks straight to camera in a bright modern office,
+            # glowing light trails and floating screens animate around them, cuts every 2-3 s, then the
+            # brand set in its own color, the product on screen, happy customers, and a logo end card.
+            system = (
+                "You write shot prompts for the Wan 2.2 AI video model in the style of a polished, premium TV "
+                "commercial for a brand. Each prompt is one continuous 5-second shot. Style rules for EVERY "
+                "shot: a confident, friendly spokesperson in a sharp, well-fitted outfit (blazer and blouse or "
+                "shirt) standing and facing the camera; a bright, modern, high-end setting (open-plan glass "
+                "office with soft bokeh, or a clean studio set washed in ONE warm brand color such as gold); "
+                "bright, even, flattering commercial lighting with a soft rim light; smooth camera moves only "
+                "(slow dolly-in, slow orbit, gentle crane), eye level; glowing light trails, floating glass "
+                "screens, app cards and social icons swirl around them and react to their hand gestures; "
+                "tack-sharp face and eyes, real skin texture, clean premium color, high production value, "
+                "no readable text or logos drawn by the model. Reply with JSON only."
+            )
+            example = (
+                "Medium shot, slow dolly-in, of a confident woman in her thirties with long wavy blonde hair, "
+                "wearing a navy blazer over a light blue shirt, standing in a bright open-plan glass office "
+                "with soft bokeh behind her. She smiles at the camera and raises one hand; a ring of glowing "
+                "gold light trails and floating glass screens showing short videos swirls around her and "
+                "follows her gesture. Bright, even commercial lighting with a soft rim light, tack-sharp face, "
+                "realistic skin texture, premium TV commercial look."
+            )
+            recipe = (
+                "Follow this shot order (it is how the best brand TV commercials are cut): scene 1 = HOOK, "
+                "medium shot of the spokesperson in the bright office, she speaks to camera as glowing light "
+                "trails start to circle her; scene 2 = THE PROBLEM AND THE PROMISE, floating screens and icons "
+                "burst out around her as she gestures; middle scenes = THE SOLUTION, she stands on a clean set "
+                "washed in one warm brand color and presents the product or service, which appears beside her "
+                "(floating screens, the product on a desk, a calendar or dashboard on a monitor), or happy "
+                "customers on video calls in a grid; last scene = CALL TO ACTION, she smiles and points to the "
+                "camera with the product clearly in view, room on screen for the logo. Keep the same person "
+                "and outfit in every scene. "
+            )
+        elif ugc and (not talk or narrator):
             # Silent videos with a person: learned from Daniel's lifestyle-commercial reference
             # (2026-12-01, a neck massager listing video). Calm, real people, problem -> relief,
             # hands-on detail shots, cuts every 1-3 s, everything tack sharp.
@@ -478,7 +519,10 @@ class ScriptWriter:
                 "warm wood, grey or beige sofa, a green plant); soft natural window daylight; a locked-off tripod "
                 "or a very slow push-in, eye level, 35-50mm lens; small natural human motion only (breathing, "
                 "blinking, a slow exhale, settling into the sofa, a soft smile, adjusting the product with "
-                "their hands); casual comfy clothes (long-sleeve tee, leggings, jeans); the product is used "
+                "their hands); the person stays seated or standing in the same spot with a normal body: two arms, two "
+                "legs, no limbs or objects suddenly appearing, no knee or leg rising into the frame; a product "
+                "that is worn (like a neck massager) stays on the neck and shoulders, never held in front of "
+                "the face; casual comfy clothes (long-sleeve tee, leggings, jeans); the product is used "
                 "for real and its texture, buttons, lights and stitching are clearly visible; everything in "
                 "tack-sharp focus with deep depth of field, real skin texture and pores, natural colors, no "
                 "beauty filter, no on-screen text or logos. Reply with JSON only."
@@ -559,10 +603,16 @@ class ScriptWriter:
                 f"40-70 word image-editing instruction (start it with \"Make a photo of\") for a photorealistic "
                 f"photo of {who} holding or using this exact product (keep its color, print, logo and details "
                 "exactly the same; never put a face or a photo of a person on the product), "
-                "styled like a frame from a real TikTok UGC video: a casual phone photo at home in the room that suits the product, "
-                "soft window daylight, the person facing the camera with an excited expression and "
-                "holding the product up beside their face (or wearing it if it is clothing or jewelry), the front of the product facing the camera, framed from the "
-                "waist up so the face is large and clear. Scene 1's \"prompt\" then describes that same person and setting and the "
+                + ("styled like a frame from a polished TV commercial: the person standing in a bright modern "
+                   "glass office, bright even commercial lighting, facing the camera with a confident warm smile and "
+                   if tv else
+                   "styled like a frame from a real TikTok UGC video: a casual phone photo at home in the room that suits the product, "
+                   "soft window daylight, the person facing the camera with an excited expression and ") +
+                "holding the product up beside their face, the front of the product facing the camera, framed from the "
+                "waist up so the face is large and clear. If the product is worn or used on the body (clothing, "
+                "jewelry, a neck or shoulder massager, headphones, a watch, a bag), show it ON the body exactly "
+                "where it is really used (a neck massager draped around the back of the neck and resting on the "
+                "shoulders, hands on its handles), never held up in front of the face or chest. Scene 1's \"prompt\" then describes that same person and setting and the "
                 "motion that follows."
             ) + (" EVERY scene starts from that same photo, so every prompt describes the same person, outfit, "
                  "room and product, and only the action, expression and framing change from there.")
@@ -597,6 +647,9 @@ class ScriptWriter:
             if sells else
             "The LAST scene's line is a personal verdict that ends with a soft call to action (follow or comment)."
         )
+        if tv and not cta_line:
+            cta_rule = (f"The LAST scene's line is a confident call to action for {thing} that says what to do "
+                        "and ends with \"below today\" or \"today\", then a short closing promise (14 words max).")
         human_rule = (
             "Write the lines EXACTLY like these real UGC creator scripts (each one is said nonstop in about "
             "13-15 seconds):\n"
@@ -634,6 +687,26 @@ class ScriptWriter:
                 "bed.\") or a short \"No more ...\" line; the last scene is the call to action "
                 "(\"Get yours or gift it to a loved one today.\"). Plain, confident, no hype words, no prices. "
                 + cta_rule
+            )
+        elif talk and tv:
+            talk_rule = (
+                "The spokesperson TALKS to the camera in every scene like a TV commercial host: standing, "
+                "facing the camera, medium shot from the waist up, confident warm smile, clear mouth, natural "
+                "open-hand gestures, nothing covering the face. Every scene starts from the same photo of "
+                "this person, so describe the SAME person (same face, hair and clothes) in every prompt. "
+                "For each scene also write \"line\": exactly what they say, 10-14 words, so the voice fills "
+                "the whole 5 seconds. Write it EXACTLY like this real TV commercial (Daniel's reference), one "
+                "sentence per shot: \"Welcome to Viral Attraction. I'm Trinity. Here's how our interview "
+                "process works.\" / \"First, complete our quick client intake form.\" / \"Then we'll "
+                "schedule your interview at your business or anywhere convenient for you.\" / \"After filming, "
+                "we turn your interview into one professional business video plus 20 engaging social clips.\" "
+                "/ \"Book your strategy call below today. Let's make your business the next viral "
+                "attraction.\" The pattern: scene 1 welcomes the viewer by brand name and promises to show how "
+                "it works; the middle scenes walk through it step by step with \"First,\" \"Then,\" "
+                "\"After that,\" each step a concrete thing the customer does or gets; the last scene is the "
+                "call to action with \"below today\" plus a short closing promise that plays on the brand "
+                "name. Warm, confident, clear host voice, no filler words, no slang, no prices or claims you "
+                "can't see. Copy the style only: every word must be about THIS product or offer. " + cta_rule
             )
         elif talk and subject != "product":
             same_person = (
@@ -789,6 +862,7 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
             voice = inp.get("voice") or None
             # Narrator: a voice-over reads the lines while the people on screen just act.
             narrator = bool(voice) and bool(inp.get("narrator")) and subject != "product"
+            style = "tv" if inp.get("style") == "tv" else ""
             product_desc = ""
             if product:
                 try:
@@ -808,7 +882,7 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                 except Exception as pe:  # noqa: BLE001
                     print(f"could not describe the avatar photo: {pe!r}", flush=True)
             script = self._write(project["title"], project.get("offer_description") or "", idea, subject, n,
-                                 talk=bool(voice), narrator=narrator, product_name=(inp.get("product_name") or "").strip()[:120],
+                                 talk=bool(voice), narrator=narrator, style=style, product_name=(inp.get("product_name") or "").strip()[:120],
                                  product_desc=product_desc, person_desc=person_desc,
                                  cta_line=(inp.get("cta_line") or "").strip()[:120])
             script["product"] = product_desc
@@ -849,6 +923,7 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                         "line": (scene.get("line") or "").strip() if voice else "",
                         "voice": voice,
                         "narrator": narrator,
+                        "style": style,
                         # The last scene ends on the customer's real product photo with the call to action.
                         # UGC style ends on the creator holding the product, not a still photo card.
                         "end_card": (product if (product and not model_shot and i == len(script["scenes"]) - 1)
@@ -1100,7 +1175,8 @@ class VideoGenerator:
         return check
 
     @modal.method()
-    def animate(self, prompt: str, w: int, h: int, image_png: bytes | None, t0: float) -> bytes:
+    def animate(self, prompt: str, w: int, h: int, image_png: bytes | None, t0: float,
+                negative: str = "") -> bytes:
         """Render one ~5 s clip and return it as mp4 bytes."""
         import tempfile
 
@@ -1109,7 +1185,7 @@ class VideoGenerator:
         from PIL import Image
 
         common = dict(
-            prompt=prompt.rstrip(" .") + SHARP, negative_prompt=NEGATIVE, height=h, width=w,
+            prompt=prompt.rstrip(" .") + SHARP, negative_prompt=negative or NEGATIVE, height=h, width=w,
             num_frames=NUM_FRAMES, guidance_scale=5.0, num_inference_steps=STEPS,
             callback_on_step_end=self._deadline(t0), callback_on_step_end_tensor_inputs=[],
         )
@@ -1201,8 +1277,9 @@ def _png(img) -> bytes:
 
 def _two_image_instruction(instruction: str) -> str:
     return (
-        "Make one photorealistic photo of the person from the first image holding the exact product from "
-        "the second image. Keep the person's face, hair, skin tone and body exactly the same, keep their exact "
+        "Make one photorealistic photo of the person from the first image holding or wearing the exact product "
+        "from the second image (if it is worn on the body, like a neck massager, it sits where it is really "
+        "used, never in front of the face). Keep the person's face, hair, skin tone and body exactly the same, keep their exact "
         "outfit, clothes, colors, patterns, shoes and accessories from the first image (never swap them for "
         "other clothes), and keep the product's shape, colors, prints and text exactly the same. Their whole "
         "head and face stay fully inside the picture with space above the hair, framed from the waist up, "
@@ -1323,7 +1400,8 @@ def make_scene(job_id: str):
                 _stage(sb, job_id, f"voice video failed ({le!r})"[:200] + ", using backup", t0)
                 data = None
         if data is None:
-            data = VideoGenerator().animate.remote(inp["prompt"], w, h, png, t0)
+            data = VideoGenerator().animate.remote(inp["prompt"], w, h, png, t0,
+                                                   NEGATIVE_TV if inp.get("style") == "tv" else "")
         if narrate_it:
             _stage(sb, job_id, "adding the narrator", t0)
             try:
