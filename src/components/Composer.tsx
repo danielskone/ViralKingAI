@@ -317,7 +317,8 @@ export default function Composer({ products, avatars, userId }: { products: Item
     setIdea(s.text);
     setScenes(s.scenes);
     setCaption(s.caption ?? null);
-    if (!voice) setVoice("af_heart");
+    if (s.silent) setVoice("");
+    else if (!voice) setVoice("af_heart");
   };
   const editCaption = () => {
     const title = window.prompt("Words on screen (big line). Leave empty for no caption.", caption?.title ?? "Comment LINK");
