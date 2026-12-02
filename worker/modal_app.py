@@ -465,7 +465,41 @@ class ScriptWriter:
         # doesn't need them. Leaving them in made it copy the quotes into its JSON unescaped, and the
         # reply couldn't be read ("Script model returned no scenes").
         idea = re.sub(r'[\u201c"]([^\u201d"]{12,})[\u201d"]', "their line", idea or "")
-        if ugc:
+        if ugc and not talk:
+            # Silent videos with a person: learned from Daniel's lifestyle-commercial reference
+            # (2026-12-01, a neck massager listing video). Calm, real people, problem -> relief,
+            # hands-on detail shots, cuts every 1-3 s, everything tack sharp.
+            system = (
+                "You write shot prompts for the Wan 2.2 AI video model in the style of a premium, realistic "
+                "lifestyle product video (the kind on a top Amazon listing): real, relatable people at home "
+                "living a normal day, never posing for an ad. Each prompt is one continuous 5-second shot. "
+                "Style rules for EVERY shot: a bright, modern, tidy home in calm neutral tones (white walls, "
+                "warm wood, grey or beige sofa, a green plant); soft natural window daylight; a locked-off tripod "
+                "or a very slow push-in, eye level, 35-50mm lens; small natural human motion only (breathing, "
+                "blinking, a slow exhale, settling into the sofa, a soft smile, adjusting the product with "
+                "their hands); casual comfy clothes (long-sleeve tee, leggings, jeans); the product is used "
+                "for real and its texture, buttons, lights and stitching are clearly visible; everything in "
+                "tack-sharp focus with deep depth of field, real skin texture and pores, natural colors, no "
+                "beauty filter, no on-screen text or logos. Reply with JSON only."
+            )
+            example = (
+                "Medium shot on a tripod of a young woman with her hair in a messy bun, wearing a grey long-sleeve "
+                "top and black leggings, leaning back on a beige sofa in a bright modern living room with a potted "
+                "plant and soft window daylight. She settles the product onto her shoulders, rests her hands on it, "
+                "closes her eyes, lets out a slow relaxed breath and her face softens into a calm smile. Very slow "
+                "push-in, deep focus, tack-sharp detail, realistic skin texture, natural colors, lifestyle look."
+            )
+            recipe = (
+                "Follow this shot order (it is how the best lifestyle product videos are cut): scene 1 = PROBLEM, "
+                "the person feels the everyday pain or annoyance the product solves (rubs a sore neck, sighs at "
+                "a mess, looks tired), a relatable small moment; scene 2 = FIRST USE, they put on, open or switch "
+                "on the product, slow push-in toward their hands so the details, buttons and texture show; "
+                "middle scenes = RELIEF and EVERYDAY LIFE, eyes closed and visibly relaxed, or using it while "
+                "doing something normal in the same home (working on a laptop, reading on the sofa, lying in bed); "
+                "last scene = PAYOFF, a genuine happy smile with the product clearly in view. Keep the same person, "
+                "outfit and home in every scene; only the action, framing and camera distance change. "
+            )
+        elif ugc:
             # Learned from Daniel's 4 reference UGC videos (skin oil, tumbler, blender, handbag):
             # real creators filming themselves on a phone at home, not a polished commercial.
             system = (

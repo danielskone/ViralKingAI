@@ -3,7 +3,7 @@
  * so the worker uses it word for word, and is 8 words or fewer, so each scene is 5 seconds.
  * `caption` stays on screen for the whole video (a call to action like "Comment LINK").
  */
-export type UgcScript = { label: string; hint: string; scenes: number; text: string; caption?: { title: string; sub: string } };
+export type UgcScript = { label: string; hint: string; scenes: number; text: string; caption?: { title: string; sub: string }; silent?: boolean };
 
 const SHOT_END = "Bright cozy home, soft window light, handheld phone-style UGC shot.";
 const two = (hook: string, cta: string) =>
@@ -17,6 +17,12 @@ const three = (hook: string, demo: string, cta: string) =>
   `Scene 3: they step back, smile, hold the product up and say "${cta}" ${SELFIE_END}`;
 
 export const UGC_SCRIPTS: UgcScript[] = [
+  { label: "Lifestyle problem to relief", hint: "20 s · 4 scenes · silent, like a top Amazon video", scenes: 4, silent: true,
+    text: "Scene 1: in a bright modern living room, the person feels the everyday problem this product solves, a small relatable moment (rubbing a sore neck, sighing, looking tired). " +
+      "Scene 2: they pick up the product and start using it, slow push-in toward their hands so the buttons, texture and details show. " +
+      "Scene 3: they lean back on the sofa, close their eyes and let out a slow relaxed breath, the product clearly in use. " +
+      "Scene 4: they open their eyes and smile, genuinely happy, the product in clear view. " +
+      "Same person, outfit and home in every scene, soft window daylight, tripod or very slow push-in, tack-sharp, realistic skin, natural colors." },
   { label: "Skincare routine", hint: "15 s · 3 scenes · hook, demo, payoff", scenes: 3,
     text: three("Okay, this is my new holy grail!", "Look how smooth my skin feels already!", "Tap the link below and grab yours!") },
   { label: "Pore pad review", hint: "15 s · 3 scenes · hook, demo, payoff", scenes: 3,
