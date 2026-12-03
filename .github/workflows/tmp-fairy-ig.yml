@@ -5,7 +5,7 @@ on:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 40
     env:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
@@ -14,5 +14,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install modal
-      - run: python tmp/spawn.py
+      - run: pip install -r worker/requirements.txt
+      - run: modal run worker/modal_app.py::render_edit --job-id 3d56ec0c-cac7-4a0e-9ae7-a60444e48ab9

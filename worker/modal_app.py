@@ -64,17 +64,23 @@ NEGATIVE = (
     "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，"
     "JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，"
     "手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走, "
+    "extra limbs, extra legs, leg rising into frame, object covering the face, "
     "blurry, low quality, distorted, deformed hands, extra fingers, watermark, text, logo artifacts, flicker, "
     "out of focus, blurry face, soft focus, face out of focus, background in focus while face is blurry, "
     "garbled letters, smeared details, low resolution, "
     "cinematic color grading, studio lighting, dramatic lighting, film look, glossy commercial, CGI, plastic skin"
 )
+# TV commercial style (Daniel's "Viral Attraction" reference, 2026-12-02) wants a polished, lit look with
+# glowing graphics, so it drops the anti-commercial terms at the end of NEGATIVE.
+NEGATIVE_TV = NEGATIVE.split(", cinematic color grading")[0]
 # Added to every shot so the face (and lip sync) stays crisp instead of the camera focusing past it.
 # It also pushes every shot toward the real-phone UGC look of Daniel's reference videos.
 SHARP = (", shot on an iPhone, natural daylight, realistic skin texture, sharp focus on the face and the "
          "product, everything crisp and detailed, high resolution")
 # Final full video is upscaled to 1080p for posting.
 FULL_SIZES = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080)}
+# 2K and 4K: the same video upscaled (lanczos + sharpen) to 1440p or 2160p on the short side.
+UPSCALE = {"2k": 1440 / 1080, "4k": 2160 / 1080}
 
 app = modal.App(APP_NAME)
 models = modal.Volume.from_name("viralking-models", create_if_missing=True)
@@ -150,6 +156,24 @@ VOICE_STYLE = {  # Kokoro voice id -> how LTX should make the voice sound
     "a": "a bright, upbeat, natural young American",
     "b": "a warm, natural British",
 }
+
+
+def _silent_prompt(prompt: str) -> str:
+    """Scene prompt for a clip with no speech (silent or narrator scenes), rendered by the fast LTX model."""
+    clean = re.sub(r"[\"“][^\"”]*[\"”]", "", prompt).strip()
+    return (f"{clean.rstrip(' .')}{SHARP}. Nobody talks: mouths stay relaxed or softly smiling, no speaking, "
+            "no lip movement. The audio is only quiet, soft room tone, with no voices and no music.")
+
+
+def _strip_audio(video: bytes) -> bytes:
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        src, out = f"{d}/in.mp4", f"{d}/out.mp4"
+        open(src, "wb").write(video)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-an", "-c:v", "copy", out], check=True)
+        return open(out, "rb").read()
 
 
 def _voice_prompt(prompt: str, line: str, voice: str) -> str:
@@ -294,9 +318,11 @@ def _make_full_video(sb, project: dict, jobs: list[dict]):
     if not scenes:
         return
     w, h = FULL_SIZES.get(project.get("aspect_ratio") or "9:16", FULL_SIZES["9:16"])
+    run_inp = scripts[-1].get("input") or {}
+    k = UPSCALE.get(run_inp.get("resolution") or "", 1.0)
+    w, h = int(round(w * k / 2)) * 2, int(round(h * k / 2)) * 2
     clips = [sb.storage.from_("media").download(j["output"]["storage_path"]) for j in scenes]
     data = _join_clips(clips, w, h)
-    run_inp = scripts[-1].get("input") or {}
     if (run_inp.get("caption_title") or "").strip():
         try:
             data = _burn_caption(data, run_inp["caption_title"], run_inp.get("caption_sub") or "", w, h)
@@ -339,7 +365,8 @@ def _join_clips(clips: list[bytes], w: int, h: int) -> bytes:
                     "-vf", f"fps={FPS},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,"
                            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,unsharp=5:5:0.6:5:5:0.0,setsar=1,format=yuv420p",
                     "-af", "aresample=44100,aformat=channel_layouts=stereo,loudnorm=I=-16:TP=-1.5:LRA=11",
-                    "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-c:a", "aac", "-b:a", "160k", out]
+                    "-c:v", "libx264", "-preset", "medium" if w * h <= 1920 * 1080 else "veryfast", "-crf", "17",
+                    "-c:a", "aac", "-b:a", "160k", out]
             subprocess.run(cmd, check=True, capture_output=True)
             parts.append(out)
         listing = f"{d}/list.txt"
@@ -347,6 +374,181 @@ def _join_clips(clips: list[bytes], w: int, h: int) -> bytes:
         final = f"{d}/full.mp4"
         subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy",
                         "-movflags", "+faststart", final], check=True, capture_output=True)
+        return open(final, "rb").read()
+
+
+# The editor's looks (the web app previews them with matching CSS filters in src/lib/editor-fx.ts).
+# {w} and {h} are the output size.
+EDIT_EFFECTS = {
+    "vivid": "eq=saturation=1.4:contrast=1.1",
+    "warm": "colorbalance=rs=.08:gs=.02:bs=-.08,eq=saturation=1.15",
+    "cool": "colorbalance=rs=-.06:bs=.08",
+    "teal": "colorbalance=rs=-.08:bs=.1:rh=.1:bh=-.08,eq=saturation=1.2:contrast=1.05",
+    "bright": "eq=brightness=0.08",
+    "glow": "split[g0][g1];[g1]gblur=sigma=14[g2];[g0][g2]blend=all_mode=screen:all_opacity=0.45",
+    "artificial": "colorbalance=rh=.12:gh=.05:bh=-.05,eq=brightness=0.04:saturation=1.1",
+    "vignette": "vignette=PI/4",
+    "fade": "eq=contrast=0.85:brightness=0.05:saturation=0.85",
+    "bw": "hue=s=0",
+    "noir": "hue=s=0,eq=contrast=1.45:brightness=-0.03,vignette=PI/4",
+    "dream": "split[g0][g1];[g1]gblur=sigma=20[g2];[g0][g2]blend=all_mode=screen:all_opacity=0.6,eq=saturation=1.15",
+    "sepia": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
+    "tv50s": "hue=s=0,eq=contrast=1.25,noise=alls=22:allf=t,vignette=PI/4",
+    "agedfilm": ("colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,"
+                 "noise=alls=18:allf=t,eq=contrast=1.1,vignette=PI/4"),
+    "agedpaper": ("colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,"
+                  "eq=contrast=0.8:brightness=0.06"),
+    "noise": "noise=alls=30:allf=t",
+    "pixel": "scale={pw}:{ph}:flags=neighbor,scale={w}:{h}:flags=neighbor",
+    "alien": "hue=h=90:s=1.5",
+    "comic": "eq=contrast=1.5:saturation=1.6,unsharp=7:7:2",
+    "invert": "negate",
+    "blur": "gblur=sigma=6",
+    "softfocus": "split[g0][g1];[g1]gblur=sigma=8[g2];[g0][g2]blend=all_mode=average",
+    "sharpen": "unsharp=5:5:1.0",
+}
+
+# Transitions into the next clip (ffmpeg xfade names; the editor only offers these).
+EDIT_TRANSITIONS = {
+    "fade", "dissolve", "fadeblack", "fadewhite", "hblur", "pixelize", "wipeleft", "wiperight", "wipeup",
+    "diagtl", "circleopen", "radial", "slideleft", "slideright", "smoothleft", "squeezeh", "zoomin",
+}
+
+# Audio effects. The audio is 44.1 kHz stereo by the time these run.
+EDIT_AUDIO = {
+    "echo": "aecho=0.8:0.7:120:0.35",
+    "room": "aecho=0.8:0.6:40|70|110:0.35|0.25|0.15",
+    "hall": "aecho=0.8:0.8:90|180|320:0.4|0.3|0.2",
+    "bass": "bass=g=8",
+    "clear": "highpass=f=90,treble=g=4,acompressor=threshold=0.1:ratio=3",
+    "loud": "dynaudnorm=f=200",
+    "deep": "asetrate=37485,aresample=44100,atempo=1.1765",
+    "chipmunk": "asetrate=55125,aresample=44100,atempo=0.8",
+    "robot": "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75",
+    "radio": "highpass=f=300,lowpass=f=3000,acompressor=threshold=0.2:ratio=4,volume=1.4",
+    "phone": "highpass=f=500,lowpass=f=2400,volume=1.5",
+    "tremolo": "tremolo=f=6:d=0.6",
+}
+
+
+def _edit_num(it: dict, key: str, lo: float, hi: float, default: float) -> float:
+    try:
+        v = float(it.get(key) if it.get(key) is not None else default)
+    except (TypeError, ValueError):
+        v = default
+    return min(hi, max(lo, v))
+
+
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) < 1e6
+
+
+def _render_edit(clips: list[tuple[bytes, dict]], w: int, h: int) -> bytes:
+    """The editor's export: trim each clip, set its speed, zoom/pan/flip, color, look, text, fades,
+    volume and audio effect, then join them with each clip's transition into the next."""
+    import subprocess
+    import tempfile
+
+    # Storage takes files up to 50 MB, so cap the bitrate by the video's length (noisy looks like
+    # 50s TV or Aged Film otherwise make huge files).
+    total = sum(max(0.1, float(it.get("out") or 5) - float(it.get("in") or 0)) / _edit_num(it, "speed", 0.5, 2.0, 1.0)
+                for _, it in clips)
+    kbps = int(max(1500, min(12000, 40_000 * 8 / max(total, 1) - 200)))
+    enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k"]
+
+    with tempfile.TemporaryDirectory() as d:
+        parts, durs = [], []
+        for i, (clip, it) in enumerate(clips):
+            src, out = f"{d}/in{i}.mp4", f"{d}/part{i}.mp4"
+            open(src, "wb").write(clip)
+            start = max(0.0, float(it.get("in") or 0))
+            end = max(start + 0.1, float(it.get("out") or start + 5))
+            speed = _edit_num(it, "speed", 0.5, 2.0, 1.0)
+            dur = (end - start) / speed
+            zoom = _edit_num(it, "zoom", 1.0, 2.0, 1.0)
+            vol = _edit_num(it, "volume", 0.0, 2.0, 1.0)
+            px, py = _edit_num(it, "panX", -1, 1, 0), _edit_num(it, "panY", -1, 1, 0)
+            zw, zh = int(w * zoom / 2) * 2, int(h * zoom / 2) * 2
+            vf = (f"setpts=(PTS-STARTPTS)/{speed:.3f},fps={FPS},"
+                  f"scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                  f"crop={w}:{h}:(iw-{w})*{(1 + px) / 2:.3f}:(ih-{h})*{(1 + py) / 2:.3f}")
+            if it.get("flip"):
+                vf += ",hflip"
+            br, ct, sat = (_edit_num(it, "brightness", -0.3, 0.3, 0), _edit_num(it, "contrast", 0.5, 1.5, 1),
+                           _edit_num(it, "saturation", 0.0, 2.0, 1))
+            if (br, ct, sat) != (0, 1, 1):
+                vf += f",eq=brightness={br:.3f}:contrast={ct:.3f}:saturation={sat:.3f}"
+            look = EDIT_EFFECTS.get(it.get("effect") or "")
+            if look:
+                vf += "," + look.format(w=w, h=h, pw=max(2, w // 24), ph=max(2, h // 24))
+            text = (it.get("text") or "").strip()[:60]
+            if text:
+                open(f"{d}/t{i}.txt", "w").write(text)
+                vf += (f",drawtext=fontfile={CAPTION_FONT}:textfile={d}/t{i}.txt:fontsize={int(h * 0.04)}:"
+                       f"fontcolor=white:box=1:boxcolor=black@0.55:boxborderw={int(h * 0.012)}:"
+                       f"x=(w-text_w)/2:y=h*0.78")
+            af = f"aresample=44100,aformat=channel_layouts=stereo,atempo={speed:.3f},volume={vol:.2f}"
+            if EDIT_AUDIO.get(it.get("audioFx") or ""):
+                af += "," + EDIT_AUDIO[it["audioFx"]]
+            fi = min(_edit_num(it, "fadeIn", 0, 3, 0), dur / 2)
+            fo = min(_edit_num(it, "fadeOut", 0, 3, 0), dur / 2)
+            if fi > 0:
+                vf += f",fade=t=in:st=0:d={fi:.2f}"
+                af += f",afade=t=in:st=0:d={fi:.2f}"
+            if fo > 0:
+                vf += f",fade=t=out:st={dur - fo:.3f}:d={fo:.2f}"
+                af += f",afade=t=out:st={dur - fo:.3f}:d={fo:.2f}"
+            vf += ",setsar=1,format=yuv420p"
+            af += ",aresample=44100,aformat=channel_layouts=stereo"
+            has_audio = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", src],
+                capture_output=True, text=True,
+            ).stdout.strip() != ""
+            cmd = ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", src]
+            if not has_audio:
+                cmd += ["-f", "lavfi", "-t", f"{end - start:.3f}", "-i", "anullsrc=r=44100:cl=stereo"]
+            cmd += ["-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0", "-vf", vf, "-af", af,
+                    "-t", f"{dur:.3f}", *enc, "-c:a", "aac", "-b:a", "160k", out]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"clip {i + 1}: {r.stderr[-400:]}")
+            parts.append(out)
+            durs.append(float(subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", out],
+                capture_output=True, text=True).stdout.strip() or dur))
+        final = f"{d}/full.mp4"
+        trans = [(it.get("transition") or "") for _, it in clips[:-1]]
+        if not any(t in EDIT_TRANSITIONS for t in trans):
+            listing = f"{d}/list.txt"
+            open(listing, "w").write("".join(f"file '{p}'\n" for p in parts))
+            subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy",
+                            "-movflags", "+faststart", final], check=True, capture_output=True)
+            return open(final, "rb").read()
+        # Join in one pass: xfade/acrossfade where a clip has a transition, a plain concat elsewhere.
+        graph, v, a, length = [], "[0:v]", "[0:a]", durs[0]
+        for k in range(1, len(parts)):
+            _, it = clips[k - 1]
+            t = trans[k - 1]
+            nv, na = f"[v{k}]", f"[a{k}]"
+            if t in EDIT_TRANSITIONS:
+                td = min(_edit_num(it, "transitionDur", 0.2, 2.0, 0.6), durs[k - 1] / 2, durs[k] / 2)
+                # concat and the inputs can differ in time base, which xfade refuses, so match them first.
+                graph.append(f"{v}settb=AVTB[xa{k}];[{k}:v]settb=AVTB[xb{k}];"
+                             f"[xa{k}][xb{k}]xfade=transition={t}:duration={td:.3f}:offset={length - td:.3f}{nv}")
+                graph.append(f"{a}[{k}:a]acrossfade=d={td:.3f}{na}")
+                length += durs[k] - td
+            else:
+                graph.append(f"{v}{a}[{k}:v][{k}:a]concat=n=2:v=1:a=1{nv}{na}")
+                length += durs[k]
+            v, a = nv, na
+        cmd = ["ffmpeg", "-y"]
+        for p in parts:
+            cmd += ["-i", p]
+        cmd += ["-filter_complex", ";".join(graph), "-map", v, "-map", a, *enc, "-c:a", "aac", "-b:a", "160k",
+                "-movflags", "+faststart", final]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"joining clips: {r.stderr[-400:]}")
         return open(final, "rb").read()
 
 
@@ -439,6 +641,32 @@ class ScriptWriter:
                                   top_p=0.9, do_sample=True)
         return self.proc.batch_decode(out[:, batch["input_ids"].shape[1]:], skip_special_tokens=True)[0]
 
+    @modal.method()
+    def enhance(self, idea: str, scenes: int = 3, talk: bool = True, style: str = "") -> str:
+        """The Create box's Enhance prompt button: rewrite the customer's idea into a richer prompt
+        they can read and edit before making the video."""
+        look = ("a polished, premium TV commercial with a confident host in a bright modern office"
+                if style == "tv" else "real, authentic UGC filmed on an iPhone (not AI-looking)")
+        system = ("You improve prompts for an AI video ad generator. You keep the customer's idea, person, "
+                  "product, setting and action, and make it vivid, specific and photo-realistic. "
+                  "Reply with the improved prompt only: no title, no notes, no quotes around it.")
+        user = (
+            f"Customer's prompt: \"{idea.strip()}\"\n\n"
+            f"Rewrite it as one improved prompt for a {scenes}-scene video (about {scenes * 5} seconds) in the "
+            f"style of {look}. Rules: keep everything they asked for and never change their idea; "
+            "write \"Scene 1:\", \"Scene 2:\" ... with one clear shot each; for every shot name the framing "
+            "(close-up, medium shot), the camera (static tripod, handheld phone, slow push-in), the light "
+            "(soft window daylight, golden hour), the person's look, outfit, expression and exact action, "
+            "and the setting details; end with realism details (real skin texture, natural imperfections, "
+            "sharp focus, true-to-life colors). "
+            + ("If the customer wrote spoken words in quotes, keep those exact words in quotes in the same "
+               "scene. If they wrote none, do not add any spoken words or quotes. " if talk else
+               "The video is silent: no spoken words and no quotes. ")
+            + "Under 230 words. Plain sentences only."
+        )
+        text = self._chat(system, user, max_new_tokens=500, temperature=0.6).strip()
+        return text.strip().strip('"').strip()[:3000]
+
     def _describe(self, image) -> str:
         """Say exactly what the product in the customer's photo is, so nothing gets invented."""
         return self._chat(
@@ -459,9 +687,88 @@ class ScriptWriter:
         ).strip()
 
     def _write(self, title: str, offer: str, idea: str, subject: str, n: int, talk: bool = False,
-               product_name: str = "", product_desc: str = "", person_desc: str = "", cta_line: str = "") -> dict:
+               product_name: str = "", product_desc: str = "", person_desc: str = "", cta_line: str = "",
+               narrator: bool = False, style: str = "", enhance: bool = True, minimal: bool = False) -> dict:
         ugc = subject != "product"  # a person is on screen: use the UGC creator style
-        if ugc:
+        # Quoted spoken words go into the scenes word for word later (see _exact_lines), so the writer
+        # doesn't need them. Leaving them in made it copy the quotes into its JSON unescaped, and the
+        # reply couldn't be read ("Script model returned no scenes").
+        idea = re.sub(r'[\u201c"]([^\u201d"]{12,})[\u201d"]', "their line", idea or "")
+        tv = style == "tv" and ugc  # the TV look needs a person on screen (a host)
+        if tv:
+            # Learned from Daniel's "Viral Attraction" TV commercial reference (2026-12-02, 37 s, 16:9):
+            # a confident spokesperson in a sharp outfit talks straight to camera in a bright modern office,
+            # glowing light trails and floating screens animate around them, cuts every 2-3 s, then the
+            # brand set in its own color, the product on screen, happy customers, and a logo end card.
+            system = (
+                "You write shot prompts for the Wan 2.2 AI video model in the style of a polished, premium TV "
+                "commercial for a brand. Each prompt is one continuous 5-second shot. Style rules for EVERY "
+                "shot: a confident, friendly spokesperson in a sharp, well-fitted outfit (blazer and blouse or "
+                "shirt) standing and facing the camera; a bright, modern, high-end setting (open-plan glass "
+                "office with soft bokeh, or a clean studio set washed in ONE warm brand color such as gold); "
+                "bright, even, flattering commercial lighting with a soft rim light; smooth camera moves only "
+                "(slow dolly-in, slow orbit, gentle crane), eye level; glowing light trails, floating glass "
+                "screens, app cards and social icons swirl around them and react to their hand gestures; "
+                "tack-sharp face and eyes, real skin texture, clean premium color, high production value, "
+                "no readable text or logos drawn by the model. Reply with JSON only."
+            )
+            example = (
+                "Medium shot, slow dolly-in, of a confident woman in her thirties with long wavy blonde hair, "
+                "wearing a navy blazer over a light blue shirt, standing in a bright open-plan glass office "
+                "with soft bokeh behind her. She smiles at the camera and raises one hand; a ring of glowing "
+                "gold light trails and floating glass screens showing short videos swirls around her and "
+                "follows her gesture. Bright, even commercial lighting with a soft rim light, tack-sharp face, "
+                "realistic skin texture, premium TV commercial look."
+            )
+            recipe = (
+                "Follow this shot order (it is how the best brand TV commercials are cut): scene 1 = HOOK, "
+                "medium shot of the spokesperson in the bright office, she speaks to camera as glowing light "
+                "trails start to circle her; scene 2 = THE PROBLEM AND THE PROMISE, floating screens and icons "
+                "burst out around her as she gestures; middle scenes = THE SOLUTION, she stands on a clean set "
+                "washed in one warm brand color and presents the product or service, which appears beside her "
+                "(floating screens, the product on a desk, a calendar or dashboard on a monitor), or happy "
+                "customers on video calls in a grid; last scene = CALL TO ACTION, she smiles and points to the "
+                "camera with the product clearly in view, room on screen for the logo. Keep the same person "
+                "and outfit in every scene. "
+            )
+        elif ugc and (not talk or narrator):
+            # Silent videos with a person: learned from Daniel's lifestyle-commercial reference
+            # (2026-12-01, a neck massager listing video). Calm, real people, problem -> relief,
+            # hands-on detail shots, cuts every 1-3 s, everything tack sharp.
+            system = (
+                "You write shot prompts for the Wan 2.2 AI video model in the style of a premium, realistic "
+                "lifestyle product video (the kind on a top Amazon listing): real, relatable people at home "
+                "living a normal day, never posing for an ad. Each prompt is one continuous 5-second shot. "
+                "Style rules for EVERY shot: a bright, modern, tidy home in calm neutral tones (white walls, "
+                "warm wood, grey or beige sofa, a green plant); soft natural window daylight; a locked-off tripod "
+                "or a very slow push-in, eye level, 35-50mm lens; small natural human motion only (breathing, "
+                "blinking, a slow exhale, settling into the sofa, a soft smile, adjusting the product with "
+                "their hands); the person stays seated or standing in the same spot with a normal body: two arms, two "
+                "legs, no limbs or objects suddenly appearing, no knee or leg rising into the frame; a product "
+                "that is worn (like a neck massager) stays on the neck and shoulders, never held in front of "
+                "the face; casual comfy clothes (long-sleeve tee, leggings, jeans); the product is used "
+                "for real and its texture, buttons, lights and stitching are clearly visible; everything in "
+                "tack-sharp focus with deep depth of field, real skin texture and pores, natural colors, no "
+                "beauty filter, no on-screen text or logos. Reply with JSON only."
+            )
+            example = (
+                "Medium shot on a tripod of a young woman with her hair in a messy bun, wearing a grey long-sleeve "
+                "top and black leggings, leaning back on a beige sofa in a bright modern living room with a potted "
+                "plant and soft window daylight. She settles the product onto her shoulders, rests her hands on it, "
+                "closes her eyes, lets out a slow relaxed breath and her face softens into a calm smile. Very slow "
+                "push-in, deep focus, tack-sharp detail, realistic skin texture, natural colors, lifestyle look."
+            )
+            recipe = (
+                "Follow this shot order (it is how the best lifestyle product videos are cut): scene 1 = PROBLEM, "
+                "the person feels the everyday pain or annoyance the product solves (rubs a sore neck, sighs at "
+                "a mess, looks tired), a relatable small moment; scene 2 = FIRST USE, they put on, open or switch "
+                "on the product, slow push-in toward their hands so the details, buttons and texture show; "
+                "middle scenes = RELIEF and EVERYDAY LIFE, eyes closed and visibly relaxed, or using it while "
+                "doing something normal in the same home (working on a laptop, reading on the sofa, lying in bed); "
+                "last scene = PAYOFF, a genuine happy smile with the product clearly in view. Keep the same person, "
+                "outfit and home in every scene; only the action, framing and camera distance change. "
+            )
+        elif ugc:
             # Learned from Daniel's 4 reference UGC videos (skin oil, tumbler, blender, handbag):
             # real creators filming themselves on a phone at home, not a polished commercial.
             system = (
@@ -520,10 +827,16 @@ class ScriptWriter:
                 f"40-70 word image-editing instruction (start it with \"Make a photo of\") for a photorealistic "
                 f"photo of {who} holding or using this exact product (keep its color, print, logo and details "
                 "exactly the same; never put a face or a photo of a person on the product), "
-                "styled like a frame from a real TikTok UGC video: a casual phone photo at home in the room that suits the product, "
-                "soft window daylight, the person facing the camera with an excited expression and "
-                "holding the product up beside their face (or wearing it if it is clothing or jewelry), the front of the product facing the camera, framed from the "
-                "waist up so the face is large and clear. Scene 1's \"prompt\" then describes that same person and setting and the "
+                + ("styled like a frame from a polished TV commercial: the person standing in a bright modern "
+                   "glass office, bright even commercial lighting, facing the camera with a confident warm smile and "
+                   if tv else
+                   "styled like a frame from a real TikTok UGC video: a casual phone photo at home in the room that suits the product, "
+                   "soft window daylight, the person facing the camera with an excited expression and ") +
+                "holding the product up beside their face, the front of the product facing the camera, framed from the "
+                "waist up so the face is large and clear. If the product is worn or used on the body (clothing, "
+                "jewelry, a neck or shoulder massager, headphones, a watch, a bag), show it ON the body exactly "
+                "where it is really used (a neck massager draped around the back of the neck and resting on the "
+                "shoulders, hands on its handles), never held up in front of the face or chest. Scene 1's \"prompt\" then describes that same person and setting and the "
                 "motion that follows."
             ) + (" EVERY scene starts from that same photo, so every prompt describes the same person, outfit, "
                  "room and product, and only the action, expression and framing change from there.")
@@ -558,6 +871,9 @@ class ScriptWriter:
             if sells else
             "The LAST scene's line is a personal verdict that ends with a soft call to action (follow or comment)."
         )
+        if tv and not cta_line:
+            cta_rule = (f"The LAST scene's line is a confident call to action for {thing} that says what to do "
+                        "and ends with \"below today\" or \"today\", then a short closing promise (14 words max).")
         human_rule = (
             "Write the lines EXACTLY like these real UGC creator scripts (each one is said nonstop in about "
             "13-15 seconds):\n"
@@ -582,7 +898,41 @@ class ScriptWriter:
             "scene = the verdict. Copy the style only: every word must be about THIS product and what you can "
             "see in its photo, never the example products."
         )
-        if talk and subject != "product":
+        if talk and narrator:
+            # Learned from Daniel's massager reference: the people just live their day while a
+            # warm narrator talks over the shots, one short line per shot.
+            talk_rule = (
+                "A warm, friendly narrator speaks over the video; the people on screen never talk or move their "
+                "lips. For each scene also write \"line\": the voice-over for that shot, 6-11 words, said in "
+                "about 4 seconds. Write it like a top Amazon product video: scene 1 asks a question about the "
+                "everyday problem (\"Looking for relief from neck pain?\", \"Tired of cold coffee?\"); "
+                "the next scene introduces the product by what it is; middle scenes each name ONE benefit you "
+                "can see in that shot (\"Control the speed and power.\", \"Sink into a relaxing massage before "
+                "bed.\") or a short \"No more ...\" line; the last scene is the call to action "
+                "(\"Get yours or gift it to a loved one today.\"). Plain, confident, no hype words, no prices. "
+                + cta_rule
+            )
+        elif talk and tv:
+            talk_rule = (
+                "The spokesperson TALKS to the camera in every scene like a TV commercial host: standing, "
+                "facing the camera, medium shot from the waist up, confident warm smile, clear mouth, natural "
+                "open-hand gestures, nothing covering the face. Every scene starts from the same photo of "
+                "this person, so describe the SAME person (same face, hair and clothes) in every prompt. "
+                "For each scene also write \"line\": exactly what they say, 10-14 words, so the voice fills "
+                "the whole 5 seconds. Write it EXACTLY like this real TV commercial (Daniel's reference), one "
+                "sentence per shot: \"Welcome to Viral Attraction. I'm Trinity. Here's how our interview "
+                "process works.\" / \"First, complete our quick client intake form.\" / \"Then we'll "
+                "schedule your interview at your business or anywhere convenient for you.\" / \"After filming, "
+                "we turn your interview into one professional business video plus 20 engaging social clips.\" "
+                "/ \"Book your strategy call below today. Let's make your business the next viral "
+                "attraction.\" The pattern: scene 1 welcomes the viewer by brand name and promises to show how "
+                "it works; the middle scenes walk through it step by step with \"First,\" \"Then,\" "
+                "\"After that,\" each step a concrete thing the customer does or gets; the last scene is the "
+                "call to action with \"below today\" plus a short closing promise that plays on the brand "
+                "name. Warm, confident, clear host voice, no filler words, no slang, no prices or claims you "
+                "can't see. Copy the style only: every word must be about THIS product or offer. " + cta_rule
+            )
+        elif talk and subject != "product":
             same_person = (
                 " Every scene starts from the same photo of this person, so describe the SAME person "
                 "(same face, hair and clothes) in every prompt; only the expression, gestures and camera "
@@ -616,12 +966,17 @@ class ScriptWriter:
                        "product and room are only an illustration: never copy them."
                        if person_desc else
                        "The example's person, product and room are only an illustration: never copy them.")
+        keep_rule = ("" if enhance else
+                     "\nENHANCE IS OFF: the customer wrote their own prompt. Use their words for each scene's "
+                     "\"prompt\" almost exactly (same person, setting, action, outfit and camera); only fix grammar "
+                     "and add the photo-realism details (lens, light, sharp focus, real skin texture). Never invent "
+                     "a different idea, room or action.")
         user = f"""Project: "{title}". Business / offer: "{offer or title}".
 {desc_line}
 {person_line}
 Customer's idea for the video: "{idea or 'not given; choose a strong, scroll-stopping concept for this offer'}".
 {photo_rule}
-{recipe}{talk_rule}
+{recipe}{talk_rule}{keep_rule}
 
 {name_line}
 Write {n} scene(s) for a short social media ad that follows the customer's idea closely. It must sell:
@@ -648,15 +1003,23 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                 print(f"script reply was not JSON (try {attempt + 1}): {pe!r}", flush=True)
                 continue
             scenes = [s for s in data.get("scenes", []) if s.get("prompt")][:n]
-            short = talk and any(len((s.get("line") or "").split()) < 8 for s in scenes)
+            short = talk and any(len((s.get("line") or "").split()) < (5 if narrator else 8) for s in scenes)
             echoed = any(_echoed(s.get("first_frame")) for s in scenes)
             # Without first_frame there is no "person holding the product" photo, and the scene
             # would start from the bare product photo instead.
             missing = needs_frame and bool(scenes) and not (scenes[0].get("first_frame") or "").strip()
-            if scenes and not short and not echoed and not missing:
+            # Minimal thinking: take the first usable script instead of asking again for a better one.
+            if scenes and (minimal or (not short and not echoed and not missing)):
                 break
             print(f"script try {attempt + 1} not usable (short line={short}, echoed={echoed}, "
                   f"no first_frame={missing})", flush=True)
+        if not scenes and idea.strip():
+            # Last resort: the customer's own scene-by-scene idea becomes the shot prompts.
+            parts = [x.strip(" .") for x in re.split(r"\bScene\s*\d+\s*:", idea) if x.strip(" .")] or [idea.strip()]
+            extra = " ".join(x for x in (person_desc, product_desc) if x)
+            scenes = [{"prompt": f"{re.sub(r'says? their line', 'talks to the camera.', x)}. {extra}".strip(),
+                       "caption": "", "line": ""} for x in parts][:n]
+            print(f"script writer failed 3 times, using the customer's idea as {len(scenes)} scene(s)", flush=True)
         if not scenes:
             raise ValueError("Script model returned no scenes")
         if needs_frame and (_echoed(scenes[0].get("first_frame"))
@@ -670,11 +1033,15 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
             s.pop("first_frame", None)
         if talk:
             for i, s in enumerate(scenes):
-                if len((s.get("line") or "").split()) < 8:
+                if len((s.get("line") or "").split()) < (5 if narrator else 8):
                     # Last resort: a natural line in the reference style, so the voice fills the shot.
                     last = i == len(scenes) - 1
-                    s["line"] = ("Okay, I honestly can't stop using these, they're even better in person."
-                                 if not last else "Honestly, I'm obsessed with these, they're even better in person.")
+                    if narrator:
+                        s["line"] = ("Get yours or gift it to a loved one today." if last
+                                     else "Made for real life, and it shows.")
+                    else:
+                        s["line"] = ("Okay, I honestly can't stop using these, they're even better in person."
+                                     if not last else "Honestly, I'm obsessed with these, they're even better in person.")
         cta = (data.get("cta") or "").strip()
         if talk and cta_line:
             # The customer picked the exact call to action: make sure it ends the video word for word.
@@ -723,6 +1090,11 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                 model_shot = bool(inp.get("model_shot")) and bool(first_image)
                 subject = ("product_model" if model_shot else "product") if first_image else "none"
             voice = inp.get("voice") or None
+            # Narrator: a voice-over reads the lines while the people on screen just act.
+            narrator = bool(voice) and bool(inp.get("narrator")) and subject != "product"
+            style = "tv" if inp.get("style") == "tv" else ""
+            enhance = inp.get("enhance") is not False  # older jobs have no flag: enhance as before
+            minimal = inp.get("thinking") == "minimal"
             product_desc = ""
             if product:
                 try:
@@ -742,7 +1114,7 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                 except Exception as pe:  # noqa: BLE001
                     print(f"could not describe the avatar photo: {pe!r}", flush=True)
             script = self._write(project["title"], project.get("offer_description") or "", idea, subject, n,
-                                 talk=bool(voice), product_name=(inp.get("product_name") or "").strip()[:120],
+                                 talk=bool(voice), narrator=narrator, style=style, enhance=enhance, minimal=minimal, product_name=(inp.get("product_name") or "").strip()[:120],
                                  product_desc=product_desc, person_desc=person_desc,
                                  cta_line=(inp.get("cta_line") or "").strip()[:120])
             script["product"] = product_desc
@@ -782,6 +1154,8 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                         "model_shot": (scene.get("first_frame") or None) if (i == 0 and model_shot) else None,
                         "line": (scene.get("line") or "").strip() if voice else "",
                         "voice": voice,
+                        "narrator": narrator,
+                        "style": style,
                         # The last scene ends on the customer's real product photo with the call to action.
                         # UGC style ends on the creator holding the product, not a still photo card.
                         "end_card": (product if (product and not model_shot and i == len(script["scenes"]) - 1)
@@ -1033,7 +1407,8 @@ class VideoGenerator:
         return check
 
     @modal.method()
-    def animate(self, prompt: str, w: int, h: int, image_png: bytes | None, t0: float) -> bytes:
+    def animate(self, prompt: str, w: int, h: int, image_png: bytes | None, t0: float,
+                negative: str = "") -> bytes:
         """Render one ~5 s clip and return it as mp4 bytes."""
         import tempfile
 
@@ -1042,7 +1417,7 @@ class VideoGenerator:
         from PIL import Image
 
         common = dict(
-            prompt=prompt.rstrip(" .") + SHARP, negative_prompt=NEGATIVE, height=h, width=w,
+            prompt=prompt.rstrip(" .") + SHARP, negative_prompt=negative or NEGATIVE, height=h, width=w,
             num_frames=NUM_FRAMES, guidance_scale=5.0, num_inference_steps=STEPS,
             callback_on_step_end=self._deadline(t0), callback_on_step_end_tensor_inputs=[],
         )
@@ -1115,9 +1490,15 @@ def _queue_scenes(sb, rows: list[dict]):
 
 
 def _echoed(first_frame) -> bool:
-    """True when the writer copied our instruction text instead of writing its own."""
+    """True when the writer copied our instruction text instead of writing its own, or wrote a
+    product-only close-up: the start photo must show the person (whole face) with the product,
+    or the edit model crops off their head and invents new clothes."""
     t = (first_frame or "").lower()
-    return "word image-editing instruction" in t or "40-70 word" in t
+    if "word image-editing instruction" in t or "40-70 word" in t:
+        return True
+    person = re.search(r"\b(person|woman|man|girl|guy|she|he|her|his|they|their|model|creator)\b", t)
+    return bool(t.strip()) and (not person or t.lstrip().startswith(("close-up of the", "close up of the",
+                                                                      "a close-up of the")))
 
 
 def _png(img) -> bytes:
@@ -1128,9 +1509,13 @@ def _png(img) -> bytes:
 
 def _two_image_instruction(instruction: str) -> str:
     return (
-        "Make one photorealistic photo of the person from the first image holding the exact product from "
-        "the second image. Keep the person's face, hair, skin tone and body exactly the same, and keep the "
-        "product's shape, colors, prints and text exactly the same. The person's face appears only once, on "
+        "Make one photorealistic photo of the person from the first image holding or wearing the exact product "
+        "from the second image (if it is worn on the body, like a neck massager, it sits where it is really "
+        "used, never in front of the face). Keep the person's face, hair, skin tone and body exactly the same, keep their exact "
+        "outfit, clothes, colors, patterns, shoes and accessories from the first image (never swap them for "
+        "other clothes), and keep the product's shape, colors, prints and text exactly the same. Their whole "
+        "head and face stay fully inside the picture with space above the hair, framed from the waist up, "
+        "facing the camera: never crop the head or face. The person's face appears only once, on "
         "the person: never put a face, photo or person on the product. No split screen, no collage. "
         + instruction
     )
@@ -1226,7 +1611,10 @@ def make_scene(job_id: str):
             image.save(buf, "PNG")
             png = buf.getvalue()
         data, voice_mode = None, None
-        if inp.get("voice") and inp.get("line") and os.environ.get("VOICE_ENGINE", "ltx") != "classic":
+        narrate_it = bool(inp.get("narrator") and inp.get("voice") and inp.get("line"))
+        if narrate_it:
+            voice_mode = "narrator"  # silent picture first, the voice-over is added below
+        elif inp.get("voice") and inp.get("line") and os.environ.get("VOICE_ENGINE", "ltx") != "classic":
             # Best quality: picture and voice made together, so the lips really match.
             _stage(sb, job_id, "animating with voice", t0)
             try:
@@ -1243,8 +1631,31 @@ def make_scene(job_id: str):
                 print(f"voice video failed, using the backup engine: {le!r}", flush=True)
                 _stage(sb, job_id, f"voice video failed ({le!r})"[:200] + ", using backup", t0)
                 data = None
+        if data is None and os.environ.get("SILENT_ENGINE", "ltx") == "ltx":
+            # Cheapest path for clips nobody talks in (silent or narrator scenes): the 8-step LTX
+            # model takes ~2-4 minutes on the GPU, where Wan's 35 guided steps took ~15-18 minutes
+            # (about $1.10 a scene). Its own audio is dropped; narrator scenes get the voice-over below.
+            _stage(sb, job_id, "animating", t0)
+            try:
+                call = VoiceVideo().render.spawn(_silent_prompt(inp["prompt"]), w, h, png)
+                try:
+                    data = _strip_audio(call.get(timeout=max(120, min(1500, VIDEO_TIMEOUT - (time.time() - t0) - 1500))))
+                except BaseException:
+                    call.cancel()
+                    raise
+            except Exception as se:  # noqa: BLE001
+                print(f"fast silent render failed, using Wan: {se!r}", flush=True)
+                data = None
         if data is None:
-            data = VideoGenerator().animate.remote(inp["prompt"], w, h, png, t0)
+            data = VideoGenerator().animate.remote(inp["prompt"], w, h, png, t0,
+                                                   NEGATIVE_TV if inp.get("style") == "tv" else "")
+        if narrate_it:
+            _stage(sb, job_id, "adding the narrator", t0)
+            try:
+                data = narrate.remote(data, inp["line"], inp["voice"])
+            except Exception as ne:  # noqa: BLE001
+                print(f"narrator failed, keeping the silent clip: {ne!r}", flush=True)
+                voice_mode = "failed"
 
         if voice_mode is None and inp.get("voice") and inp.get("line"):
             # Give the avatar a voice and sync their lips. If anything goes wrong the
@@ -1349,6 +1760,40 @@ def _tolerate_missing_faces(pipeline_cls):
 
     pipeline_cls.affine_transform_video = affine_transform_video
     pipeline_cls.restore_video = restore_video
+
+
+@app.function(image=talk_image, volumes={MODELS_DIR: models}, cpu=2, memory=4096, timeout=600)
+def narrate(video_mp4: bytes, line: str, voice: str) -> bytes:
+    """Voice-over: reads the line in the chosen voice over the clip (no lip sync). Runs on a CPU."""
+    import subprocess
+    import tempfile
+
+    import numpy as np
+    import soundfile as sf
+    from kokoro import KPipeline
+
+    pipe = KPipeline(lang_code=voice[0] if voice[:1] in ("a", "b") else "a")
+    with tempfile.TemporaryDirectory() as d:
+        src, wav, out = f"{d}/in.mp4", f"{d}/voice.wav", f"{d}/out.mp4"
+        open(src, "wb").write(video_mp4)
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", src],
+                               capture_output=True, text=True)
+        length = float(probe.stdout.strip() or TALK_SECONDS)
+
+        def synth(speed):
+            parts = [np.asarray(a, dtype=np.float32) for _, _, a in pipe(line, voice=voice, speed=speed)]
+            return np.concatenate(parts) if parts else np.zeros(1, np.float32)
+
+        audio = synth(1.0)
+        limit = length - 0.6
+        if len(audio) / 24000 > limit:
+            audio = synth(min(1.35, len(audio) / 24000 / limit))
+        audio = np.concatenate([np.zeros(int(0.3 * 24000), np.float32), audio])
+        audio = np.pad(audio, (0, max(0, int(length * 24000) - len(audio))))[:int(length * 24000)]
+        sf.write(wav, audio, 24000)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-i", wav, "-map", "0:v:0", "-map", "1:a:0",
+                        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", out], check=True)
+        return open(out, "rb").read()
 
 
 # Lip sync fits in 24 GB, so it runs on mid-range GPUs only (never the pricey A100/H100),
@@ -1658,6 +2103,96 @@ def talk_smoke():
 
 
 # --------------------------------------------------------------------------- web entry point
+
+
+@app.function(image=gpu_image, secrets=secrets, cpu=4, memory=8192, timeout=1800)
+def render_edit(job_id: str):
+    """Render the editor's timeline into a new "Edited video" on the project page."""
+    sb = _sb()
+    job = sb.table("generation_jobs").select("*").eq("id", job_id).single().execute().data
+    inp = job.get("input") or {}
+    t0 = time.time()
+    try:
+        sb.table("generation_jobs").update({"status": "running"}).eq("id", job_id).execute()
+        project = sb.table("projects").select("*").eq("id", job["project_id"]).single().execute().data
+        w, h = FULL_SIZES.get(project.get("aspect_ratio") or "9:16", FULL_SIZES["9:16"])
+        clips = [(sb.storage.from_("media").download(it["path"]), it) for it in inp["items"]]
+        data = _render_edit(clips, w, h)
+        path = f"{project['owner_id']}/{project['id']}/generated/{job_id}-edit.mp4"
+        sb.storage.from_("media").upload(path, data, {"content-type": "video/mp4", "upsert": "true"})
+        sb.table("assets").insert({
+            "owner_id": project["owner_id"], "project_id": project["id"], "kind": "export",
+            "storage_path": path, "file_name": "Edited video.mp4", "mime_type": "video/mp4",
+            "size_bytes": len(data),
+        }).execute()
+        _finish(sb, job_id, output={"storage_path": path}, gpu_seconds=round(time.time() - t0, 1))
+    except Exception as e:  # noqa: BLE001
+        print(f"edit render failed: {e!r}", flush=True)
+        sb.table("generation_jobs").update({"status": "failed", "error": str(e)[:500]}).eq("id", job_id).execute()
+
+
+@app.function(image=web_image, secrets=secrets)
+@modal.fastapi_endpoint(method="POST")
+async def edit(request: Request):
+    """The editor's Export button: {"project_id", "owner_id", "items": [{path, in, out, volume, effect,
+    zoom, text, speed, color, flip, pan, fades, audioFx, transition}]}. The web app has already checked the signed-in user owns the project.
+    Auth: Bearer WORKER_SHARED_SECRET."""
+    import hmac
+
+    auth = request.headers.get("authorization", "")
+    expected = f"Bearer {os.environ['WORKER_SHARED_SECRET']}"
+    if not hmac.compare_digest(auth.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    body = await request.json()
+    project_id, owner_id = str(body.get("project_id", "")), str(body.get("owner_id", ""))
+    items = body.get("items") or []
+    if not (0 < len(items) <= 60):
+        raise HTTPException(status_code=400, detail="add 1-60 clips to the timeline")
+    sb = _sb()
+    project = sb.table("projects").select("id, owner_id").eq("id", project_id).maybe_single().execute()
+    if not project or not project.data or project.data["owner_id"] != owner_id:
+        raise HTTPException(status_code=404, detail="project not found")
+    clean = []
+    for it in items:
+        path = str(it.get("path", ""))
+        if not path.startswith(f"{owner_id}/") or ".." in path:  # only the owner's own files
+            raise HTTPException(status_code=400, detail="bad clip")
+        clean.append({"path": path, "in": float(it.get("in") or 0), "out": float(it.get("out") or 0),
+                      "volume": float(it["volume"]) if it.get("volume") is not None else 1.0,
+                      "effect": str(it.get("effect") or "")[:20], "zoom": float(it.get("zoom") or 1),
+                      "text": str(it.get("text") or "")[:60],
+                      **{k: float(it[k]) for k in ("speed", "brightness", "contrast", "saturation", "panX", "panY",
+                                                   "fadeIn", "fadeOut", "transitionDur") if _is_num(it.get(k))},
+                      "flip": bool(it.get("flip")),
+                      "audioFx": str(it.get("audioFx") or "")[:20],
+                      "transition": str(it.get("transition") or "")[:20]})
+    job = sb.table("generation_jobs").insert({
+        "owner_id": owner_id, "project_id": project_id, "job_type": "render", "status": "queued",
+        "input": {"items": clean},
+    }).execute().data[0]
+    render_edit.spawn(job["id"])
+    return {"ok": True, "job_id": job["id"]}
+
+
+@app.function(image=web_image, secrets=secrets)
+@modal.fastapi_endpoint(method="POST")
+async def enhance(request: Request):
+    """The Create box's Enhance prompt button: {"idea", "scenes", "talk", "style"} -> {"text"}.
+    Auth: Bearer WORKER_SHARED_SECRET."""
+    import hmac
+
+    auth = request.headers.get("authorization", "")
+    expected = f"Bearer {os.environ['WORKER_SHARED_SECRET']}"
+    if not hmac.compare_digest(auth.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    body = await request.json()
+    idea = str(body.get("idea", "")).strip()[:3000]
+    if not idea:
+        raise HTTPException(status_code=400, detail="empty prompt")
+    scenes = max(1, min(6, int(body.get("scenes") or 3)))
+    text = await ScriptWriter().enhance.remote.aio(idea, scenes, bool(body.get("talk", True)),
+                                                    "tv" if body.get("style") == "tv" else "")
+    return {"text": text or idea}
 
 
 @app.function(image=web_image, secrets=secrets)
