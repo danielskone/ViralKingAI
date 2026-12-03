@@ -1,6 +1,7 @@
 "use server";
 
 import { captionFrom } from "@/lib/ugc-scripts";
+import { renderOptionsFrom } from "@/lib/render-options";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
@@ -78,7 +79,7 @@ export async function startGeneration(formData: FormData) {
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
-  const prevIn = (prev?.input ?? {}) as { product_path?: string | null; avatar_path?: string | null; voice?: string | null; product_name?: string | null; cta_line?: string | null; caption_title?: string | null; caption_sub?: string | null; narrator?: boolean | null; style?: string | null };
+  const prevIn = (prev?.input ?? {}) as { product_path?: string | null; avatar_path?: string | null; voice?: string | null; product_name?: string | null; cta_line?: string | null; caption_title?: string | null; caption_sub?: string | null; narrator?: boolean | null; style?: string | null; resolution?: string | null; enhance?: boolean | null; thinking?: string | null };
   const voice = formData.has("voice") ? voiceFrom(formData) : (prevIn.voice ?? null);
 
   const { data: job, error } = await supabase
@@ -97,6 +98,8 @@ export async function startGeneration(formData: FormData) {
         cta_line: formData.has("cta") ? ctaFrom(formData.get("cta")) : (prevIn.cta_line ?? null),
         narrator: formData.has("narrator") ? formData.get("narrator") === "on" : !!prevIn.narrator,
         style: formData.has("style") ? (formData.get("style") === "tv" ? "tv" : null) : (prevIn.style ?? null),
+        ...(formData.has("resolution") ? renderOptionsFrom(formData)
+          : { resolution: prevIn.resolution ?? "1080p", enhance: prevIn.enhance ?? true, thinking: prevIn.thinking ?? "standard" }),
         ...(formData.has("caption_title")
           ? captionFrom(formData.get("caption_title"), formData.get("caption_sub"))
           : { caption_title: prevIn.caption_title ?? null, caption_sub: prevIn.caption_sub ?? null }),
@@ -189,6 +192,7 @@ export async function createAndGenerate(formData: FormData) {
         cta_line: ctaFrom(formData.get("cta")),
         narrator: formData.get("narrator") === "on",
         style: formData.get("style") === "tv" ? "tv" : null,
+        ...renderOptionsFrom(formData),
         ...captionFrom(formData.get("caption_title"), formData.get("caption_sub")),
       },
     })
