@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { createAndGenerate } from "@/app/actions";
+import { createAndGenerate, enhancePrompt } from "@/app/actions";
 import { uploadToLibrary } from "@/components/LibraryUpload";
 import ProductLink from "@/components/ProductLink";
 import { CTA_OPTIONS, DEFAULT_CTA } from "@/lib/cta";
@@ -324,11 +324,37 @@ export default function Composer({ products, avatars, userId }: { products: Item
   const [caption, setCaption] = useState<{ title: string; sub: string } | null>(null);
   const [narrator, setNarrator] = useState(false);
   const [style, setStyle] = useState("");
+  // Off once the Enhance prompt button has rewritten the idea: the worker then follows the text as written.
   const [enhance, setEnhance] = useState(true);
+  const [enhancing, setEnhancing] = useState(false);
+  const [beforeEnhance, setBeforeEnhance] = useState<string | null>(null);
+  const runEnhance = async () => {
+    if (enhancing) return;
+    if (!idea.trim()) return window.alert("Type your idea first, then press Enhance prompt.");
+    setEnhancing(true);
+    try {
+      const out = await enhancePrompt(idea, scenes, !!voice, style);
+      if (out.text) {
+        setBeforeEnhance(idea);
+        setIdea(out.text);
+        setEnhance(false);
+      } else window.alert(out.error ?? "Couldn't enhance it. Try again.");
+    } finally {
+      setEnhancing(false);
+    }
+  };
+  const undoEnhance = () => {
+    if (beforeEnhance === null) return;
+    setIdea(beforeEnhance);
+    setBeforeEnhance(null);
+    setEnhance(true);
+  };
   const [quality, setQuality] = useState("1080p");
   const [thinking, setThinking] = useState("standard");
   const pickScript = (s: UgcScript) => {
     setIdea(s.text);
+    setBeforeEnhance(null);
+    setEnhance(true);
     setScenes(s.scenes);
     setCaption(s.caption ?? null);
     setNarrator(!!s.narrator);
@@ -371,7 +397,7 @@ export default function Composer({ products, avatars, userId }: { products: Item
       <textarea
         name="idea"
         value={idea}
-        onChange={(e) => setIdea(e.target.value)}
+        onChange={(e) => { setIdea(e.target.value); if (!e.target.value.trim()) { setBeforeEnhance(null); setEnhance(true); } }}
         rows={3}
         maxLength={3000}
         placeholder={'Describe your ad, press "Write it for me", or leave it empty and the AI picks the idea.'}
@@ -397,11 +423,15 @@ export default function Composer({ products, avatars, userId }: { products: Item
             <Sparkle className="h-4 w-4" /> TV commercial ✕
           </button>
         )}
-        <button type="button" onClick={() => setEnhance(!enhance)}
-          title={enhance ? "On: the AI turns your idea into a detailed, realistic shot prompt" : "Off: the AI keeps your words as written"}
-          className={"chip" + (enhance ? " chip-on" : "")}>
-          <Sparkle className="h-4 w-4" /> Enhance prompt
+        <button type="button" onClick={runEnhance} disabled={enhancing}
+          title="The AI rewrites your idea into a detailed, realistic prompt right here, so you can read and edit it first"
+          className={"chip" + (enhancing ? " opacity-70" : beforeEnhance !== null ? " chip-on" : "")}>
+          <Sparkle className={"h-4 w-4" + (enhancing ? " animate-spin" : "")} />
+          {enhancing ? "Enhancing… (up to a minute)" : beforeEnhance !== null ? "Enhance again" : "Enhance prompt"}
         </button>
+        {beforeEnhance !== null && !enhancing && (
+          <button type="button" onClick={undoEnhance} title="Put back what you wrote" className="chip">Undo</button>
+        )}
         <Dropdown icon={<Sparkle className="h-4 w-4" />} label="Quality" options={QUALITY} value={quality} onChange={setQuality} />
         <Dropdown icon={<Sparkle className="h-4 w-4" />} label="Thinking" options={THINKING} value={thinking} onChange={setThinking} />
         <button type="button" onClick={editCaption} title="Words that stay on screen for the whole video" className={"chip max-w-[14rem]" + (caption ? " chip-on" : "")}>

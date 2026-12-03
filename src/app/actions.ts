@@ -355,3 +355,30 @@ export async function addProductFromUrl(raw: string): Promise<{ id: string } | {
     return { error: (e as Error).name === "TimeoutError" ? "That site took too long to answer." : "Couldn't open that link." };
   }
 }
+
+/** The Create box's "Enhance prompt" button: the AI rewrites the idea so the user can read and edit it first. */
+export async function enhancePrompt(idea: string, scenes: number, talk: boolean, style: string): Promise<{ text?: string; error?: string }> {
+  const text = String(idea ?? "").trim().slice(0, 3000);
+  if (!text) return { error: "Type an idea first, then press Enhance prompt." };
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: "Please sign in again." };
+  const submit = process.env.WORKER_SUBMIT_URL;
+  const secret = process.env.WORKER_SHARED_SECRET;
+  const url = process.env.WORKER_ENHANCE_URL ?? submit?.replace("-submit.", "-enhance.");
+  if (!url || !secret) return { error: "The AI worker isn't connected yet." };
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ idea: text, scenes: Math.min(Math.max(Number(scenes) || 3, 1), 6), talk: !!talk, style: style === "tv" ? "tv" : "" }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(170_000),
+    });
+    if (!res.ok) return { error: `The AI couldn't enhance it (error ${res.status}). Try again.` };
+    const out = (await res.json()) as { text?: string };
+    return out.text ? { text: out.text.slice(0, 3000) } : { error: "The AI came back empty. Try again." };
+  } catch {
+    return { error: "The AI took too long. Try again in a moment." };
+  }
+}
