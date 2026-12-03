@@ -15,4 +15,5 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r worker/requirements.txt
-      - run: modal run worker/modal_app.py::render_edit --job-id 3d56ec0c-cac7-4a0e-9ae7-a60444e48ab9
+      - run: modal run worker/modal_app.py::fx_selftest
+      - run: modal run worker/modal_app.py::render_edit --job-id 7a083fbd-24e3-42e9-9530-41b0b0080467
