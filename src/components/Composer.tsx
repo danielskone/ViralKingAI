@@ -182,6 +182,15 @@ const VOICE_OPTS: { value: string; label: string; hint: string; preview?: string
   { value: "bf_emma", label: "Woman · British", hint: "British, polished", preview: `${SAMPLES}/bf_emma.mp3` },
   { value: "bm_george", label: "Man · British", hint: "British, classic", preview: `${SAMPLES}/bm_george.mp3` },
 ];
+const QUALITY = [
+  { value: "1080p", label: "1080p", hint: "Full HD, quickest to save and post" },
+  { value: "2k", label: "2K", hint: "Sharper, upscaled to 1440p" },
+  { value: "4k", label: "4K", hint: "Biggest file, upscaled to 2160p" },
+];
+const THINKING = [
+  { value: "standard", label: "Standard thinking", hint: "The AI double-checks the script (best results)" },
+  { value: "minimal", label: "Minimal thinking", hint: "One quick pass, faster and a little cheaper" },
+];
 const SCENES = [1, 2, 3, 4, 5].map((n) => ({ value: n, label: `${n} scene${n > 1 ? "s" : ""}`, hint: `About ${n * 5} seconds` }));
 
 /** Ready-made ad ideas, matched to what's picked (avatar + product, product only, avatar only, nothing). */
@@ -315,6 +324,9 @@ export default function Composer({ products, avatars, userId }: { products: Item
   const [caption, setCaption] = useState<{ title: string; sub: string } | null>(null);
   const [narrator, setNarrator] = useState(false);
   const [style, setStyle] = useState("");
+  const [enhance, setEnhance] = useState(true);
+  const [quality, setQuality] = useState("1080p");
+  const [thinking, setThinking] = useState("standard");
   const pickScript = (s: UgcScript) => {
     setIdea(s.text);
     setScenes(s.scenes);
@@ -351,6 +363,9 @@ export default function Composer({ products, avatars, userId }: { products: Item
       <input type="hidden" name="cta" value={cta} />
       <input type="hidden" name="narrator" value={voice && narrator ? "on" : ""} />
       <input type="hidden" name="style" value={style} />
+      <input type="hidden" name="enhance" value={enhance ? "on" : "off"} />
+      <input type="hidden" name="resolution" value={quality} />
+      <input type="hidden" name="thinking" value={thinking} />
       <input type="hidden" name="caption_title" value={caption?.title ?? ""} />
       <input type="hidden" name="caption_sub" value={caption?.sub ?? ""} />
       <textarea
@@ -382,6 +397,13 @@ export default function Composer({ products, avatars, userId }: { products: Item
             <Sparkle className="h-4 w-4" /> TV commercial ✕
           </button>
         )}
+        <button type="button" onClick={() => setEnhance(!enhance)}
+          title={enhance ? "On: the AI turns your idea into a detailed, realistic shot prompt" : "Off: the AI keeps your words as written"}
+          className={"chip" + (enhance ? " chip-on" : "")}>
+          <Sparkle className="h-4 w-4" /> Enhance prompt
+        </button>
+        <Dropdown icon={<Sparkle className="h-4 w-4" />} label="Quality" options={QUALITY} value={quality} onChange={setQuality} />
+        <Dropdown icon={<Sparkle className="h-4 w-4" />} label="Thinking" options={THINKING} value={thinking} onChange={setThinking} />
         <button type="button" onClick={editCaption} title="Words that stay on screen for the whole video" className={"chip max-w-[14rem]" + (caption ? " chip-on" : "")}>
           <Plus className="h-4 w-4 shrink-0" /> <span className="truncate">{caption ? `Caption: ${caption.title}` : "Caption"}</span>
         </button>

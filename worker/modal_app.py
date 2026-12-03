@@ -79,6 +79,8 @@ SHARP = (", shot on an iPhone, natural daylight, realistic skin texture, sharp f
          "product, everything crisp and detailed, high resolution")
 # Final full video is upscaled to 1080p for posting.
 FULL_SIZES = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080)}
+# 2K and 4K: the same video upscaled (lanczos + sharpen) to 1440p or 2160p on the short side.
+UPSCALE = {"2k": 1440 / 1080, "4k": 2160 / 1080}
 
 app = modal.App(APP_NAME)
 models = modal.Volume.from_name("viralking-models", create_if_missing=True)
@@ -316,9 +318,11 @@ def _make_full_video(sb, project: dict, jobs: list[dict]):
     if not scenes:
         return
     w, h = FULL_SIZES.get(project.get("aspect_ratio") or "9:16", FULL_SIZES["9:16"])
+    run_inp = scripts[-1].get("input") or {}
+    k = UPSCALE.get(run_inp.get("resolution") or "", 1.0)
+    w, h = int(round(w * k / 2)) * 2, int(round(h * k / 2)) * 2
     clips = [sb.storage.from_("media").download(j["output"]["storage_path"]) for j in scenes]
     data = _join_clips(clips, w, h)
-    run_inp = scripts[-1].get("input") or {}
     if (run_inp.get("caption_title") or "").strip():
         try:
             data = _burn_caption(data, run_inp["caption_title"], run_inp.get("caption_sub") or "", w, h)
@@ -361,7 +365,8 @@ def _join_clips(clips: list[bytes], w: int, h: int) -> bytes:
                     "-vf", f"fps={FPS},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,"
                            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,unsharp=5:5:0.6:5:5:0.0,setsar=1,format=yuv420p",
                     "-af", "aresample=44100,aformat=channel_layouts=stereo,loudnorm=I=-16:TP=-1.5:LRA=11",
-                    "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-c:a", "aac", "-b:a", "160k", out]
+                    "-c:v", "libx264", "-preset", "medium" if w * h <= 1920 * 1080 else "veryfast", "-crf", "17",
+                    "-c:a", "aac", "-b:a", "160k", out]
             subprocess.run(cmd, check=True, capture_output=True)
             parts.append(out)
         listing = f"{d}/list.txt"
@@ -482,7 +487,7 @@ class ScriptWriter:
 
     def _write(self, title: str, offer: str, idea: str, subject: str, n: int, talk: bool = False,
                product_name: str = "", product_desc: str = "", person_desc: str = "", cta_line: str = "",
-               narrator: bool = False, style: str = "") -> dict:
+               narrator: bool = False, style: str = "", enhance: bool = True, minimal: bool = False) -> dict:
         ugc = subject != "product"  # a person is on screen: use the UGC creator style
         # Quoted spoken words go into the scenes word for word later (see _exact_lines), so the writer
         # doesn't need them. Leaving them in made it copy the quotes into its JSON unescaped, and the
@@ -760,12 +765,17 @@ class ScriptWriter:
                        "product and room are only an illustration: never copy them."
                        if person_desc else
                        "The example's person, product and room are only an illustration: never copy them.")
+        keep_rule = ("" if enhance else
+                     "\nENHANCE IS OFF: the customer wrote their own prompt. Use their words for each scene's "
+                     "\"prompt\" almost exactly (same person, setting, action, outfit and camera); only fix grammar "
+                     "and add the photo-realism details (lens, light, sharp focus, real skin texture). Never invent "
+                     "a different idea, room or action.")
         user = f"""Project: "{title}". Business / offer: "{offer or title}".
 {desc_line}
 {person_line}
 Customer's idea for the video: "{idea or 'not given; choose a strong, scroll-stopping concept for this offer'}".
 {photo_rule}
-{recipe}{talk_rule}
+{recipe}{talk_rule}{keep_rule}
 
 {name_line}
 Write {n} scene(s) for a short social media ad that follows the customer's idea closely. It must sell:
@@ -797,7 +807,8 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
             # Without first_frame there is no "person holding the product" photo, and the scene
             # would start from the bare product photo instead.
             missing = needs_frame and bool(scenes) and not (scenes[0].get("first_frame") or "").strip()
-            if scenes and not short and not echoed and not missing:
+            # Minimal thinking: take the first usable script instead of asking again for a better one.
+            if scenes and (minimal or (not short and not echoed and not missing)):
                 break
             print(f"script try {attempt + 1} not usable (short line={short}, echoed={echoed}, "
                   f"no first_frame={missing})", flush=True)
@@ -881,6 +892,8 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
             # Narrator: a voice-over reads the lines while the people on screen just act.
             narrator = bool(voice) and bool(inp.get("narrator")) and subject != "product"
             style = "tv" if inp.get("style") == "tv" else ""
+            enhance = inp.get("enhance") is not False  # older jobs have no flag: enhance as before
+            minimal = inp.get("thinking") == "minimal"
             product_desc = ""
             if product:
                 try:
@@ -900,7 +913,7 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                 except Exception as pe:  # noqa: BLE001
                     print(f"could not describe the avatar photo: {pe!r}", flush=True)
             script = self._write(project["title"], project.get("offer_description") or "", idea, subject, n,
-                                 talk=bool(voice), narrator=narrator, style=style, product_name=(inp.get("product_name") or "").strip()[:120],
+                                 talk=bool(voice), narrator=narrator, style=style, enhance=enhance, minimal=minimal, product_name=(inp.get("product_name") or "").strip()[:120],
                                  product_desc=product_desc, person_desc=person_desc,
                                  cta_line=(inp.get("cta_line") or "").strip()[:120])
             script["product"] = product_desc
