@@ -449,6 +449,13 @@ def _render_edit(clips: list[tuple[bytes, dict]], w: int, h: int) -> bytes:
     import subprocess
     import tempfile
 
+    # Storage takes files up to 50 MB, so cap the bitrate by the video's length (noisy looks like
+    # 50s TV or Aged Film otherwise make huge files).
+    total = sum(max(0.1, float(it.get("out") or 5) - float(it.get("in") or 0)) / _edit_num(it, "speed", 0.5, 2.0, 1.0)
+                for _, it in clips)
+    kbps = int(max(1500, min(12000, 40_000 * 8 / max(total, 1) - 200)))
+    enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k"]
+
     with tempfile.TemporaryDirectory() as d:
         parts, durs = [], []
         for i, (clip, it) in enumerate(clips):
@@ -501,8 +508,7 @@ def _render_edit(clips: list[tuple[bytes, dict]], w: int, h: int) -> bytes:
             if not has_audio:
                 cmd += ["-f", "lavfi", "-t", f"{end - start:.3f}", "-i", "anullsrc=r=44100:cl=stereo"]
             cmd += ["-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0", "-vf", vf, "-af", af,
-                    "-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-                    "-c:a", "aac", "-b:a", "160k", out]
+                    "-t", f"{dur:.3f}", *enc, "-c:a", "aac", "-b:a", "160k", out]
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode != 0:
                 raise RuntimeError(f"clip {i + 1}: {r.stderr[-400:]}")
@@ -526,7 +532,9 @@ def _render_edit(clips: list[tuple[bytes, dict]], w: int, h: int) -> bytes:
             nv, na = f"[v{k}]", f"[a{k}]"
             if t in EDIT_TRANSITIONS:
                 td = min(_edit_num(it, "transitionDur", 0.2, 2.0, 0.6), durs[k - 1] / 2, durs[k] / 2)
-                graph.append(f"{v}[{k}:v]xfade=transition={t}:duration={td:.3f}:offset={length - td:.3f}{nv}")
+                # concat and the inputs can differ in time base, which xfade refuses, so match them first.
+                graph.append(f"{v}settb=AVTB[xa{k}];[{k}:v]settb=AVTB[xb{k}];"
+                             f"[xa{k}][xb{k}]xfade=transition={t}:duration={td:.3f}:offset={length - td:.3f}{nv}")
                 graph.append(f"{a}[{k}:a]acrossfade=d={td:.3f}{na}")
                 length += durs[k] - td
             else:
@@ -536,8 +544,7 @@ def _render_edit(clips: list[tuple[bytes, dict]], w: int, h: int) -> bytes:
         cmd = ["ffmpeg", "-y"]
         for p in parts:
             cmd += ["-i", p]
-        cmd += ["-filter_complex", ";".join(graph), "-map", v, "-map", a,
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "160k",
+        cmd += ["-filter_complex", ";".join(graph), "-map", v, "-map", a, *enc, "-c:a", "aac", "-b:a", "160k",
                 "-movflags", "+faststart", final]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
