@@ -9,6 +9,9 @@ import { Crown, Film } from "@/components/icons";
 
 const STATUS: Record<string, string> = { draft: "Draft", generating: "Generating", ready: "Ready", failed: "Failed" };
 
+// The Enhance prompt button waits for the AI (up to ~2-3 minutes when the GPU is cold).
+export const maxDuration = 180;
+
 export default async function Dashboard() {
   const supabase = await createClient();
   const [user, { data: library }, { data: projects }, { data: media }] = await Promise.all([

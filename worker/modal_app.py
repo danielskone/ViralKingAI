@@ -466,6 +466,32 @@ class ScriptWriter:
                                   top_p=0.9, do_sample=True)
         return self.proc.batch_decode(out[:, batch["input_ids"].shape[1]:], skip_special_tokens=True)[0]
 
+    @modal.method()
+    def enhance(self, idea: str, scenes: int = 3, talk: bool = True, style: str = "") -> str:
+        """The Create box's Enhance prompt button: rewrite the customer's idea into a richer prompt
+        they can read and edit before making the video."""
+        look = ("a polished, premium TV commercial with a confident host in a bright modern office"
+                if style == "tv" else "real, authentic UGC filmed on an iPhone (not AI-looking)")
+        system = ("You improve prompts for an AI video ad generator. You keep the customer's idea, person, "
+                  "product, setting and action, and make it vivid, specific and photo-realistic. "
+                  "Reply with the improved prompt only: no title, no notes, no quotes around it.")
+        user = (
+            f"Customer's prompt: \"{idea.strip()}\"\n\n"
+            f"Rewrite it as one improved prompt for a {scenes}-scene video (about {scenes * 5} seconds) in the "
+            f"style of {look}. Rules: keep everything they asked for and never change their idea; "
+            "write \"Scene 1:\", \"Scene 2:\" ... with one clear shot each; for every shot name the framing "
+            "(close-up, medium shot), the camera (static tripod, handheld phone, slow push-in), the light "
+            "(soft window daylight, golden hour), the person's look, outfit, expression and exact action, "
+            "and the setting details; end with realism details (real skin texture, natural imperfections, "
+            "sharp focus, true-to-life colors). "
+            + ("If the customer wrote spoken words in quotes, keep those exact words in quotes in the same "
+               "scene. If they wrote none, do not add any spoken words or quotes. " if talk else
+               "The video is silent: no spoken words and no quotes. ")
+            + "Under 230 words. Plain sentences only."
+        )
+        text = self._chat(system, user, max_new_tokens=500, temperature=0.6).strip()
+        return text.strip().strip('"').strip()[:3000]
+
     def _describe(self, image) -> str:
         """Say exactly what the product in the customer's photo is, so nothing gets invented."""
         return self._chat(
@@ -1902,6 +1928,27 @@ def talk_smoke():
 
 
 # --------------------------------------------------------------------------- web entry point
+
+
+@app.function(image=web_image, secrets=secrets)
+@modal.fastapi_endpoint(method="POST")
+async def enhance(request: Request):
+    """The Create box's Enhance prompt button: {"idea", "scenes", "talk", "style"} -> {"text"}.
+    Auth: Bearer WORKER_SHARED_SECRET."""
+    import hmac
+
+    auth = request.headers.get("authorization", "")
+    expected = f"Bearer {os.environ['WORKER_SHARED_SECRET']}"
+    if not hmac.compare_digest(auth.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    body = await request.json()
+    idea = str(body.get("idea", "")).strip()[:3000]
+    if not idea:
+        raise HTTPException(status_code=400, detail="empty prompt")
+    scenes = max(1, min(6, int(body.get("scenes") or 3)))
+    text = await ScriptWriter().enhance.remote.aio(idea, scenes, bool(body.get("talk", True)),
+                                                    "tv" if body.get("style") == "tv" else "")
+    return {"text": text or idea}
 
 
 @app.function(image=web_image, secrets=secrets)
