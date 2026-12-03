@@ -585,6 +585,13 @@ def _render_edit(clips: list[tuple[bytes, dict]], w: int, h: int) -> bytes:
             if fo > 0:
                 vf += f",fade=t=out:st={dur - fo:.3f}:d={fo:.2f}"
                 af += f",afade=t=out:st={dur - fo:.3f}:d={fo:.2f}"
+            # Sound-only fades: the handles on the clip's waveform, like Final Cut's audio fade handles.
+            afi = min(_edit_num(it, "audioFadeIn", 0, 30, 0), dur / 2)
+            afo = min(_edit_num(it, "audioFadeOut", 0, 30, 0), dur / 2)
+            if afi > 0:
+                af += f",afade=t=in:st=0:d={afi:.2f}:curve=tri"
+            if afo > 0:
+                af += f",afade=t=out:st={dur - afo:.3f}:d={afo:.2f}:curve=tri"
             vf += ",setsar=1,format=yuv420p"
             af += ",aresample=44100,aformat=channel_layouts=stereo"
             has_audio = subprocess.run(
@@ -2249,7 +2256,7 @@ async def edit(request: Request):
                       "effect": str(it.get("effect") or "")[:20], "zoom": float(it.get("zoom") or 1),
                       "text": str(it.get("text") or "")[:60],
                       **{k: float(it[k]) for k in ("speed", "brightness", "contrast", "saturation", "panX", "panY",
-                                                   "fadeIn", "fadeOut", "transitionDur") if _is_num(it.get(k))},
+                                                   "fadeIn", "fadeOut", "audioFadeIn", "audioFadeOut", "transitionDur") if _is_num(it.get(k))},
                       "flip": bool(it.get("flip")),
                       "audioFx": str(it.get("audioFx") or "")[:20],
                       "effects": [str(x)[:20] for x in (it.get("effects") or [])][:4]

@@ -386,7 +386,7 @@ export async function enhancePrompt(idea: string, scenes: number, talk: boolean,
 export type EditItem = {
   assetId: string; in: number; out: number; volume: number; effect: string; zoom: number; text: string;
   speed?: number; brightness?: number; contrast?: number; saturation?: number; flip?: boolean;
-  panX?: number; panY?: number; fadeIn?: number; fadeOut?: number; audioFx?: string;
+  panX?: number; panY?: number; fadeIn?: number; fadeOut?: number; audioFadeIn?: number; audioFadeOut?: number; audioFx?: string;
   transition?: string; transitionDur?: number;
   /** Stacked effects and audio effects (newer timelines); `effect`/`audioFx` are the older single ones. */
   effects?: string[]; audioFxs?: string[];
@@ -428,6 +428,8 @@ export async function exportEdit(projectId: string, items: EditItem[]): Promise<
     panY: num(i.panY, -1, 1, 0),
     fadeIn: num(i.fadeIn, 0, 3, 0),
     fadeOut: num(i.fadeOut, 0, 3, 0),
+    audioFadeIn: num(i.audioFadeIn, 0, 30, 0),
+    audioFadeOut: num(i.audioFadeOut, 0, 30, 0),
     audioFx: String(i.audioFx ?? "").slice(0, 20),
     transition: String(i.transition ?? "").slice(0, 20),
     transitionDur: num(i.transitionDur, 0.2, 2, 0.6),

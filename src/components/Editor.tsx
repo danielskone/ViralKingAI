@@ -15,7 +15,7 @@ type Clip = EditItem & { key: string; dur: number };
 const DEFAULTS = {
   volume: 1, effect: "", zoom: 1, text: "", speed: 1, brightness: 0, contrast: 1, saturation: 1, flip: false,
   panX: 0, panY: 0, fadeIn: 0, fadeOut: 0, audioFx: "", transition: "", transitionDur: 0.6,
-  effects: [] as string[], audioFxs: [] as string[],
+  effects: [] as string[], audioFxs: [] as string[], audioFadeIn: 0, audioFadeOut: 0,
 };
 type Full = Required<EditItem> & { key: string; dur: number };
 /** Older timelines had one look and one audio effect per clip; now each clip has a stack of each. */
@@ -40,10 +40,31 @@ const cssFor = (c: Clip | null, extra?: string) => {
 const overlaysFor = (c: Clip | null, extra?: string) =>
   [...fxList(c), ...(extra ? [extra] : [])].map((id) => fxFor(id)?.overlay).filter(Boolean) as string[];
 type Drag = { kind: "effect" | "audio" | "transition"; id: string };
-const fmt = (t: number) => {
-  const m = Math.floor(t / 60), s = t - m * 60;
-  return `${String(m).padStart(2, "0")}:${s.toFixed(1).padStart(4, "0")}`;
+
+/** Final Cut Pro look: dark graphite panels, hairline borders, small system type. */
+const FCP_CSS = `
+.fcp{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Inter,system-ui,sans-serif}
+.fcp-panel{background:#232325;border:1px solid #0a0a0b;border-radius:6px;box-shadow:inset 0 1px 0 rgba(255,255,255,.045)}
+.fcp-head{font-size:11px;font-weight:600;letter-spacing:.02em;color:#a9a9ae;text-transform:none}
+.fcp-btn{display:inline-flex;align-items:center;justify-content:center;height:28px;min-width:28px;padding:0 8px;border-radius:6px;background:#3a3a3e;color:#ececf0;font-size:13px;border:1px solid #0d0d0e;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.fcp-btn:hover{background:#46464b}
+.fcp-handle{position:absolute;width:9px;height:9px;border-radius:9999px;background:#fff;border:1px solid #1d3a6b;box-shadow:0 0 0 1px rgba(0,0,0,.35);cursor:ew-resize;z-index:5}
+.fcp-handle:hover{transform:scale(1.25)}
+.fcp .input{background:#1b1b1d;border-color:#0d0d0e;border-radius:5px;font-size:12px}
+`;
+const FPS = 24;
+/** Final Cut style timecode: HH:MM:SS:FF at 24 fps. */
+const tc = (t: number) => {
+  const f = Math.max(0, Math.round(t * FPS)), fr = f % FPS, sTot = Math.floor(f / FPS);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(Math.floor(sTot / 3600))}:${p(Math.floor(sTot / 60) % 60)}:${p(sTot % 60)}:${p(fr)}`;
 };
+/** Short readout like Final Cut's drag tooltips: "06:04" (seconds:frames), with minutes when needed. */
+const stc = (t: number) => {
+  const f = Math.round(Math.abs(t) * FPS), fr = f % FPS, sTot = Math.floor(f / FPS), p = (n: number) => String(n).padStart(2, "0");
+  return (sTot >= 60 ? `${Math.floor(sTot / 60)}:${p(sTot % 60)}` : p(sTot)) + `:${p(fr)}`;
+};
+const dB = (v: number) => (v <= 0.001 ? "-∞ dB" : `${(20 * Math.log10(v)).toFixed(1)} dB`);
 const MIN = 0.3; // shortest a clip can be trimmed to, in seconds
 let seq = 0;
 const newKey = () => `c${Date.now().toString(36)}${(seq++).toString(36)}`;
@@ -72,6 +93,8 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
   const [cat, setCat] = useState("v:All");
   const [search, setSearch] = useState("");
   const [hover, setHover] = useState<(Drag & { p: number }) | null>(null);
+  const [skim, setSkim] = useState<number | null>(null); // Final Cut's red skimmer
+  const [tip, setTip] = useState<{ x: number; y: number; text: string } | null>(null);
   const [dropAt, setDropAt] = useState<{ key: string; edge: "start" | "end" | "mid" } | null>(null);
   const [status, setStatus] = useState<{ kind: "ok" | "err" | "busy"; text: string } | null>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -103,7 +126,8 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
     for (let i = 0; i < clips.length; i++) if (t < starts[i] + len(clips[i]) - 1e-3) return i;
     return clips.length - 1;
   }, [clips, starts]);
-  const cur = clips.length ? at(Math.min(time, Math.max(0, total - 0.001))) : -1;
+  const view = !playing && skim !== null ? skim : time; // what the viewer shows: the skimmer, else the playhead
+  const cur = clips.length ? at(Math.min(view, Math.max(0, total - 0.001))) : -1;
   const clip = cur >= 0 ? clips[cur] : null;
   const selected = clips.find((c) => c.key === sel) ?? null;
   const target = selected ?? clip; // what the browser's thumbnails show and a click applies to
@@ -122,7 +146,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
   // Preview of fades: a dark wash at the clip's start or end.
   const fadeWash = (() => {
     if (!clip) return 0;
-    const f = norm(clip), u = time - starts[cur], L = len(clip);
+    const f = norm(clip), u = view - starts[cur], L = len(clip);
     let o = 0;
     if (f.fadeIn > 0 && u < f.fadeIn) o = Math.max(o, 1 - u / f.fadeIn);
     if (f.fadeOut > 0 && u > L - f.fadeOut) o = Math.max(o, (u - (L - f.fadeOut)) / f.fadeOut);
@@ -133,7 +157,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
   const next = cur >= 0 && cur < clips.length - 1 ? clips[cur + 1] : null;
   const trDur = clip && next && clip.transition
     ? Math.min(clip.transitionDur ?? 0.6, len(clip) / 2, len(next) / 2) : 0;
-  const trP = clip && trDur > 0 ? (time - starts[cur] - (len(clip) - trDur)) / trDur : -1;
+  const trP = clip && trDur > 0 ? (view - starts[cur] - (len(clip) - trDur)) / trDur : -1;
   const tr = clip && next && trP >= 0 ? transitionLook(clip.transition ?? "", trP) : null;
 
   // Keep the next clip's first frame ready in the overlay video.
@@ -194,7 +218,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
     if (!play) v.pause();
   }, [clips, at, total, starts, byId]);
 
-  useEffect(() => { if (!playing) syncVideo(time, false); }, [time, playing, syncVideo]);
+  useEffect(() => { if (!playing) syncVideo(view, false); }, [view, playing, syncVideo]);
 
   // While playing, follow the video and hop to the next clip at each out point.
   useEffect(() => {
@@ -211,7 +235,13 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
           setTime(next);
           syncVideo(next, true);
         } else {
-          setTime(starts[i] + Math.max(0, v.currentTime - c.in) / (c.speed || 1));
+          const u = Math.max(0, v.currentTime - c.in) / (c.speed || 1);
+          setTime(starts[i] + u);
+          // Audio fade handles: ramp the clip's sound in and out.
+          const ai = c.audioFadeIn ?? 0, ao = c.audioFadeOut ?? 0, L = len(c);
+          const ramp = Math.min(ai > 0 ? Math.min(1, u / ai) : 1, ao > 0 ? Math.min(1, (L - u) / ao) : 1);
+          if (audio.current?.on) audio.current.volume(c.volume * ramp);
+          else v.volume = Math.max(0, Math.min(1, c.volume * ramp));
         }
       }
       raf = requestAnimationFrame(tick);
@@ -267,12 +297,14 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
   };
   const remove = (key: string) => { setClips((cs) => cs.filter((c) => c.key !== key)); setSel(null); };
   const split = () => {
+    const cur = clips.length ? at(Math.min(time, Math.max(0, total - 0.001))) : -1;
+    const clip = cur >= 0 ? clips[cur] : null;
     if (!clip) return;
     const local = clip.in + (time - starts[cur]) * (clip.speed || 1);
     if (local - clip.in < MIN || clip.out - local < MIN) return;
     // The fade out and the transition into the next clip stay at the end; the fade in stays at the start.
-    const right: Clip = { ...clip, key: newKey(), in: local, fadeIn: 0 };
-    setClips((cs) => cs.flatMap((c) => (c.key === clip.key ? [{ ...c, out: local, fadeOut: 0, transition: "" }, right] : [c])));
+    const right: Clip = { ...clip, key: newKey(), in: local, fadeIn: 0, audioFadeIn: 0 };
+    setClips((cs) => cs.flatMap((c) => (c.key === clip.key ? [{ ...c, out: local, fadeOut: 0, audioFadeOut: 0, transition: "" }, right] : [c])));
     setSel(right.key);
   };
   const move = (from: string, before: string | null) => setClips((cs) => {
@@ -302,20 +334,64 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
     e.preventDefault();
     setPlaying(false);
     setSel(c.key);
-    const x0 = e.clientX, in0 = c.in, out0 = c.out;
+    const x0 = e.clientX, in0 = c.in, out0 = c.out, sp = c.speed || 1;
+    const i = clips.findIndex((x) => x.key === c.key), base = starts[i] ?? 0;
     const onMove = (m: PointerEvent) => {
-      const dt = ((m.clientX - x0) / pps) * (c.speed || 1);
-      if (side === "in") update(c.key, { in: Math.min(out0 - MIN, Math.max(0, in0 + dt)) });
-      else update(c.key, { out: Math.max(in0 + MIN, Math.min(c.dur, out0 + dt)) });
+      const dt = ((m.clientX - x0) / pps) * sp;
+      let nIn = in0, nOut = out0;
+      if (side === "in") nIn = Math.min(out0 - MIN, Math.max(0, in0 + dt));
+      else nOut = Math.max(in0 + MIN, Math.min(c.dur, out0 + dt));
+      update(c.key, { in: nIn, out: nOut });
+      // Final Cut's trim readout: new length, then how much it changed. The viewer shows the edge frame.
+      const change = side === "in" ? (in0 - nIn) / sp : (nOut - out0) / sp;
+      const edge = side === "in" ? base : base + (nOut - nIn) / sp - 0.001;
+      setTip({ x: edge * pps, y: 24, text: `${stc((nOut - nIn) / sp)}  ${change >= 0 ? "+" : "-"}${stc(change)}` });
+      setSkim(edge);
     };
-    const onUp = () => { window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); };
+    const onUp = () => {
+      setTip(null); setSkim(null);
+      window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp);
+    };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   };
-  const seekFromTrack = (e: React.MouseEvent<HTMLDivElement>) => {
+  const trackX = (e: { clientX: number; currentTarget: EventTarget & HTMLDivElement }) => {
     const r = e.currentTarget.getBoundingClientRect();
-    setPlaying(false);
-    setTime(Math.max(0, Math.min(total, (e.clientX - r.left + e.currentTarget.scrollLeft) / pps)));
+    return Math.max(0, Math.min(total, (e.clientX - r.left + e.currentTarget.scrollLeft) / pps));
+  };
+  const seekFromTrack = (e: React.MouseEvent<HTMLDivElement>) => { setPlaying(false); setTime(trackX(e)); };
+
+  /** Final Cut's audio fade handles: drag the dot at a waveform's top corner inward to fade the sound. */
+  const dragFade = (e: React.PointerEvent, c: Clip, side: "in" | "out") => {
+    e.stopPropagation(); e.preventDefault();
+    setSel(c.key);
+    const i = clips.findIndex((x) => x.key === c.key), base = starts[i] ?? 0, L = len(c);
+    const x0 = e.clientX, v0 = side === "in" ? c.audioFadeIn ?? 0 : c.audioFadeOut ?? 0;
+    const onMove = (m: PointerEvent) => {
+      const d = (m.clientX - x0) / pps * (side === "in" ? 1 : -1);
+      const v = Math.max(0, Math.min(L / 2, v0 + d));
+      update(c.key, side === "in" ? { audioFadeIn: v } : { audioFadeOut: v });
+      setTip({ x: (side === "in" ? base + v : base + L - v) * pps, y: 76, text: `+${stc(v)}` });
+    };
+    const onUp = () => { setTip(null); window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+  /** Final Cut's volume line: drag it up or down on the waveform (0 dB = unchanged, up to +6 dB). */
+  const dragVolume = (e: React.PointerEvent, c: Clip) => {
+    e.stopPropagation(); e.preventDefault();
+    setSel(c.key);
+    const i = clips.findIndex((x) => x.key === c.key), base = starts[i] ?? 0;
+    const y0 = e.clientY, db0 = c.volume > 0.001 ? 20 * Math.log10(c.volume) : -40;
+    const onMove = (m: PointerEvent) => {
+      const db = Math.max(-40, Math.min(6, db0 - (m.clientY - y0) * 0.5));
+      const v = db <= -39.5 ? 0 : Math.pow(10, db / 20);
+      update(c.key, { volume: Math.min(2, v) });
+      setTip({ x: (base + len(c) / 2) * pps, y: 76, text: dB(v) });
+    };
+    const onUp = () => { setTip(null); window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
   };
 
   const doExport = async () => {
@@ -346,19 +422,21 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
   const groups = [...new Set(assets.map((a) => a.group))];
   const ratio = aspect === "16:9" ? "aspect-video" : aspect === "1:1" ? "aspect-square" : "aspect-[9/16]";
   const width = Math.max(total * pps + 200, 800);
-  const ticks = Array.from({ length: Math.ceil(width / pps / 5) + 1 }, (_, i) => i * 5);
+  const every = [1, 2, 5, 10, 15, 30, 60].find((n) => n * pps >= 100) ?? 60; // label spacing like Final Cut's ruler
+  const ticks = Array.from({ length: Math.ceil(width / pps / every) + 1 }, (_, i) => i * every);
 
   return (
-    <div className="flex min-h-[calc(100vh-2rem)] flex-col gap-3 p-3 lg:p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <Link href={`/projects/${projectId}`} className="text-sm text-muted hover:text-gold">← Back to project</Link>
-          <h1 className="font-display truncate text-xl font-bold">{title} <span className="text-muted">· Editor</span></h1>
+    <div className="fcp flex min-h-[calc(100vh-2rem)] flex-col gap-1.5 bg-[#141415] p-1.5 text-[#d8d8dc] lg:p-2">
+      <style>{FCP_CSS}</style>
+      <div className="fcp-panel flex flex-wrap items-center justify-between gap-3 px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-3">
+          <Link href={`/projects/${projectId}`} className="text-[12px] text-[#9a9aa0] hover:text-white">‹ Project</Link>
+          <h1 className="truncate text-[13px] font-semibold text-[#ececf0]">{title} <span className="font-normal text-[#8e8e93]">· Editor</span></h1>
         </div>
-        <div className="flex items-center gap-2">
-          <span className="font-mono text-sm text-muted">{fmt(total)}</span>
+        <div className="flex items-center gap-3">
+          <span className="font-mono text-[12px] text-[#8e8e93]">{tc(total)}</span>
           <button type="button" onClick={doExport} disabled={status?.kind === "busy"}
-            className="rounded-full gold-bg px-5 py-2 text-sm font-semibold text-black disabled:opacity-60">Export video</button>
+            className="rounded-md gold-bg px-4 py-1 text-[12px] font-semibold text-black disabled:opacity-60">Export video</button>
         </div>
       </div>
       {status && (
@@ -368,9 +446,9 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
       )}
 
       {/* Top: clip browser · viewer · inspector */}
-      <div className="grid gap-3 lg:grid-cols-[260px_1fr_300px]">
-        <section className="panel max-h-[60vh] overflow-y-auto p-3">
-          <h2 className="eyebrow mb-2">Clips</h2>
+      <div className="grid gap-1.5 lg:grid-cols-[260px_1fr_300px]">
+        <section className="fcp-panel max-h-[60vh] overflow-y-auto p-3">
+          <h2 className="fcp-head mb-2">Clips</h2>
           {!assets.length && <p className="text-sm text-muted">No videos yet. Make one on the Create page or upload one in Library.</p>}
           {groups.map((g) => (
             <div key={g} className="mb-3">
@@ -393,8 +471,13 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
           ))}
         </section>
 
-        <section className="panel flex flex-col items-center justify-center gap-2 p-3">
-          <div className={"relative max-h-[56vh] overflow-hidden rounded-lg bg-black " + ratio + (aspect === "9:16" ? " h-[56vh]" : " w-full")}>
+        <section className="fcp-panel flex flex-col items-center justify-between gap-2 px-3 pb-2 pt-1.5">
+          <div className="flex w-full items-center justify-between text-[11px] text-[#8e8e93]">
+            <span>{aspect === "16:9" ? "1920×1080" : aspect === "1:1" ? "1080×1080" : "1080×1920"} | 24 fps, Stereo</span>
+            <span className="truncate px-2 font-medium text-[#cfcfd4]">{title}</span>
+            <span>Fit</span>
+          </div>
+          <div className={"relative max-h-[56vh] overflow-hidden bg-black " + ratio + (aspect === "9:16" ? " h-[56vh]" : " w-full")}>
             <div className="absolute inset-0" style={tr?.out}>
               <video ref={video} playsInline className="h-full w-full object-cover"
                 style={{ filter: cssFor(clip, hoverLook), transform: viewTransform(clip) }} />
@@ -415,17 +498,17 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
             {hoverLook && <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/60 px-2 py-0.5 text-[11px] text-gold">Preview: {fxFor(hoverLook)?.label}</span>}
             {!clips.length && <p className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-muted">Tap or drag a clip on the left to add it to the timeline.</p>}
           </div>
-          <div className="flex items-center gap-3">
-            <button type="button" onClick={() => clips.length && setPlaying(!playing)} className="btn-ghost px-3 py-1.5" title="Play or pause (space)">
-              {playing ? "❚❚ Pause" : <><Play className="h-4 w-4" /> Play</>}
+          <div className="flex w-full items-center justify-center gap-4">
+            <button type="button" onClick={split} className="fcp-btn" title="Blade: cut the clip at the playhead (S)">✂</button>
+            <button type="button" onClick={() => clips.length && setPlaying(!playing)} className="fcp-btn w-9" title="Play or pause (space)">
+              {playing ? "❚❚" : <Play className="h-3.5 w-3.5" />}
             </button>
-            <span className="font-mono text-lg">{fmt(time)}</span>
-            <button type="button" onClick={split} className="btn-ghost px-3 py-1.5" title="Cut the clip at the playhead (S)">✂ Split</button>
+            <span className="min-w-[132px] text-center font-mono text-[19px] tracking-wider text-[#ededf2]">{tc(view)}</span>
           </div>
         </section>
 
-        <section className="panel max-h-[60vh] space-y-4 overflow-y-auto p-3">
-          <h2 className="eyebrow">Inspector</h2>
+        <section className="fcp-panel max-h-[60vh] space-y-4 overflow-y-auto p-3">
+          <h2 className="fcp-head">Inspector</h2>
           {selected ? (() => {
             const f = norm(selected), si = clips.indexOf(selected), prev = si > 0 ? clips[si - 1] : null;
             return (
@@ -500,6 +583,10 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
                   onChange={(v) => update(selected.key, { fadeIn: v })} />
                 <Slider label={`Fade out ${(selected.fadeOut ?? 0).toFixed(1)}s`} min={0} max={2} step={0.1} value={selected.fadeOut ?? 0}
                   onChange={(v) => update(selected.key, { fadeOut: v })} />
+                <Slider label={`Audio fade in ${stc(selected.audioFadeIn ?? 0)}`} min={0} max={Math.max(0.5, len(selected) / 2)} step={1 / FPS} value={selected.audioFadeIn ?? 0}
+                  onChange={(v) => update(selected.key, { audioFadeIn: v })} />
+                <Slider label={`Audio fade out ${stc(selected.audioFadeOut ?? 0)}`} min={0} max={Math.max(0.5, len(selected) / 2)} step={1 / FPS} value={selected.audioFadeOut ?? 0}
+                  onChange={(v) => update(selected.key, { audioFadeOut: v })} />
               </div>
               <button type="button" onClick={() => remove(selected.key)} className="btn-ghost w-full text-danger"><Trash className="h-4 w-4" /> Remove clip</button>
             </>
@@ -509,19 +596,22 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
       </div>
 
       {/* Bottom: timeline · effects and transitions browser */}
-      <div className="grid gap-3 lg:grid-cols-[1fr_400px]">
-        <section className="panel min-w-0 p-3">
-          <div className="mb-2 flex items-center justify-between gap-3">
-            <h2 className="eyebrow flex items-center gap-1.5"><Film className="h-4 w-4" /> Timeline</h2>
-            <label className="flex items-center gap-2 text-xs text-muted">Zoom
-              <input type="range" min={10} max={160} value={pps} onChange={(e) => setPps(Number(e.target.value))} className="w-28 accent-[#d4af37]" /></label>
+      <div className="grid gap-1.5 lg:grid-cols-[1fr_400px]">
+        <section className="fcp-panel min-w-0 p-3">
+          <div className="mb-1 flex items-center justify-between gap-3 border-b border-black/50 pb-1.5">
+            <h2 className="fcp-head flex items-center gap-1.5"><Film className="h-3.5 w-3.5" /> Timeline</h2>
+            <span className="hidden truncate text-[11px] text-[#a9a9ae] sm:block">{title} <span className="font-mono text-[#8e8e93]">{stc(time)} / {stc(total)}</span></span>
+            <label className="flex items-center gap-2 text-[11px] text-[#8e8e93]">Zoom
+              <input type="range" min={10} max={160} value={pps} onChange={(e) => setPps(Number(e.target.value))} className="w-24 accent-[#d4af37]" /></label>
           </div>
-          <div className="overflow-x-auto" onClick={seekFromTrack}>
-            <div className="relative select-none" style={{ width }}>
-              <div className="relative h-5 border-b border-border text-[10px] text-muted">
-                {ticks.map((t) => <span key={t} className="absolute top-0 border-l border-border pl-1" style={{ left: t * pps }}>{fmt(t)}</span>)}
+          <div className="overflow-x-auto bg-[#1a1a1c]" onClick={seekFromTrack}
+            onMouseMove={(e) => { if (!playing) setSkim(trackX(e)); }} onMouseLeave={() => setSkim(null)}>
+            <div className="relative select-none pb-3" style={{ width }}>
+              <div className="relative h-6 border-b border-black/60 text-[10px] text-[#8e8e93]"
+                style={{ backgroundImage: `repeating-linear-gradient(to right, #46464a 0 1px, transparent 1px ${pps}px)`, backgroundSize: "100% 5px", backgroundPosition: "0 100%", backgroundRepeat: "repeat-x" }}>
+                {ticks.map((t) => <span key={t} className="absolute top-0.5 border-l border-[#55555a] pl-1 font-mono" style={{ left: t * pps }}>{tc(t)}</span>)}
               </div>
-              <div className="relative mt-2 flex h-[92px]"
+              <div className="relative mt-5 flex h-[92px] gap-px"
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
                   e.preventDefault();
@@ -558,18 +648,38 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
                         setDragKey(null);
                       }}
                       onClick={(e) => { e.stopPropagation(); setSel(c.key); }}
-                      className={"relative h-full shrink-0 cursor-grab overflow-hidden rounded-md border-2 bg-[#1d3260] " + (on ? "border-gold" : "border-[#33569a]")}
+                      className={"relative h-full shrink-0 cursor-grab overflow-hidden rounded-[4px] border bg-[#1e3a6e] " + (on ? "border-[#f5c518] shadow-[0_0_0_2px_#f5c518]" : "border-[#0f1c36]")}
                       style={{ width: w }}
                       title="Drag to move. Drag the edges to trim. Drop effects and transitions here.">
-                      <Filmstrip c={c} m={media[c.assetId]} thumb={a?.thumb} w={w} pps={pps} />
-                      <Wave c={c} m={media[c.assetId]} w={w} />
-                      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-1 bg-gradient-to-b from-black/70 to-transparent px-1.5 pb-1 text-[10px] text-white/95">
+                      <div className="pointer-events-none flex h-4 items-center gap-1 bg-[#2b4f93] px-1.5 text-[10px] leading-none text-[#e8efff]">
                         <span className="truncate">{a?.name}</span>
                         {fx.length > 0 && <span className="flex shrink-0 items-center text-gold" title={fx.map((id) => fxFor(id)?.label).join(", ")}><Sparkle className="h-3 w-3" />{fx.length > 1 ? fx.length : ""}</span>}
                         {c.text && <span className="shrink-0">T</span>}
                         {(c.speed ?? 1) !== 1 && <span className="shrink-0 text-gold">{c.speed}x</span>}
                         {au.length > 0 && <span className="shrink-0" title={au.map((id) => audioFor(id)?.label).join(", ")}>♪{au.length > 1 ? au.length : ""}</span>}
                       </div>
+                      <Filmstrip c={c} m={media[c.assetId]} thumb={a?.thumb} w={w} pps={pps} />
+                      <Wave c={c} m={media[c.assetId]} w={w} pps={pps} />
+                      {/* Audio fade handles and the volume line, on the waveform like Final Cut */}
+                      {(() => {
+                        const afi = Math.min(c.audioFadeIn ?? 0, len(c) / 2) * pps, afo = Math.min(c.audioFadeOut ?? 0, len(c) / 2) * pps;
+                        const db = c.volume > 0.001 ? 20 * Math.log10(c.volume) : -40, vy = Math.max(2, Math.min(28, 30 * (1 - (db + 40) / 46)));
+                        return (
+                          <div className="absolute inset-x-0 bottom-0 h-[30px]">
+                            <svg width={w} height={30} className="pointer-events-none absolute inset-0" aria-hidden>
+                              {afi > 0 && <polygon points={`0,0 ${afi},0 ${afi},${vy} 0,30`} fill="rgba(0,0,0,.4)" />}
+                              {afo > 0 && <polygon points={`${w},0 ${w - afo},0 ${w - afo},${vy} ${w},30`} fill="rgba(0,0,0,.4)" />}
+                              <polyline points={`0,${afi > 0 ? 30 : vy} ${afi},${vy} ${w - afo},${vy} ${w},${afo > 0 ? 30 : vy}`} fill="none" stroke="#eef2fb" strokeWidth={1} opacity={0.9} />
+                            </svg>
+                            <span onPointerDown={(e) => dragVolume(e, c)} onClick={(e) => e.stopPropagation()} title="Drag up or down to change the volume"
+                              className="absolute h-2 -translate-y-1/2 cursor-ns-resize" style={{ top: vy, left: afi + 6, right: afo + 6 }} />
+                            <span onPointerDown={(e) => dragFade(e, c, "in")} onClick={(e) => e.stopPropagation()} title="Audio fade in: drag right"
+                              className="fcp-handle" style={{ left: Math.max(1, afi - 4), top: vy - 4 }} />
+                            <span onPointerDown={(e) => dragFade(e, c, "out")} onClick={(e) => e.stopPropagation()} title="Audio fade out: drag left"
+                              className="fcp-handle" style={{ left: Math.min(w - 10, w - afo - 5), top: vy - 4 }} />
+                          </div>
+                        );
+                      })()}
                       {drop && <span className={"pointer-events-none absolute inset-y-0 w-1/2 bg-gold/25 " + (drop === "start" ? "left-0" : "right-0")} />}
                       <span onPointerDown={(e) => trim(e, c, "in")} className="absolute inset-y-0 left-0 w-2 cursor-ew-resize bg-gold/0 hover:bg-gold/70" />
                       <span onPointerDown={(e) => trim(e, c, "out")} className="absolute inset-y-0 right-0 w-2 cursor-ew-resize bg-gold/0 hover:bg-gold/70" />
@@ -589,22 +699,29 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
                   return blocks.map((b, j) => (
                     <button type="button" key={`${c.key}-t${j}`} title={b.label}
                       onClick={(e) => { e.stopPropagation(); setSel(c.key); }}
-                      className="absolute top-3 z-10 flex h-9 items-center justify-center rounded border border-white/60 bg-[#5d6470]/90 text-[11px] text-white shadow"
+                      className="absolute top-4 z-10 flex h-[46px] items-center justify-center rounded-[3px] border border-white/45 bg-[#6e6e74]/95 text-[12px] text-white shadow-md"
                       style={{ left: b.left, width: b.w }}>⋈</button>
                   ));
                 })}
               </div>
-              <div className="pointer-events-none absolute inset-y-0 z-20 w-0.5 bg-gold" style={{ left: time * pps }} />
+              <div className="pointer-events-none absolute inset-y-0 z-20 w-px bg-[#e5e5ea]" style={{ left: time * pps }}>
+                <span className="absolute -left-[5px] top-0 h-0 w-0 border-x-[5px] border-t-[7px] border-x-transparent border-t-[#e5e5ea]" />
+              </div>
+              {skim !== null && !playing && <div className="pointer-events-none absolute inset-y-0 z-20 w-px bg-[#ff3b30]" style={{ left: skim * pps }} />}
+              {tip && (
+                <div className="pointer-events-none absolute z-30 -translate-x-1/2 whitespace-pre rounded-md border border-white/25 bg-[#1c1c1e]/95 px-2 py-0.5 font-mono text-[12px] text-white shadow-lg"
+                  style={{ left: tip.x, top: tip.y }}>{tip.text}</div>
+              )}
             </div>
           </div>
           <p className="mt-2 text-[11px] text-muted">Space plays · S splits · Delete removes · drag clips to reorder, their edges to trim · drop effects on a clip and transitions on an edit point.</p>
         </section>
 
-        <section className="panel flex max-h-[70vh] min-h-[360px] flex-col overflow-hidden">
+        <section className="fcp-panel flex max-h-[70vh] min-h-[360px] flex-col overflow-hidden">
           <div className="flex items-center gap-1 border-b border-border p-2 text-xs">
             {(["effects", "transitions"] as const).map((t) => (
               <button type="button" key={t} onClick={() => { setTab(t); setCat(t === "effects" ? "v:All" : "t:All"); setSearch(""); }}
-                className={"rounded-md px-3 py-1 capitalize " + (tab === t ? "gold-bg font-semibold text-black" : "text-muted hover:text-foreground")}>{t}</button>
+                className={"rounded-[5px] px-3 py-0.5 text-[12px] capitalize " + (tab === t ? "bg-[#5a5a60] font-medium text-white" : "text-[#a9a9ae] hover:text-white")}>{t}</button>
             ))}
             <span className="ml-auto text-[11px] text-muted">Installed {tab === "effects" ? "Effects" : "Transitions"}</span>
           </div>
@@ -618,7 +735,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
                   <p className="px-3 py-1 text-[10px] font-bold tracking-wide text-muted">{head}</p>
                   {["All", ...list].map((c) => (
                     <button type="button" key={c} onClick={() => setCat(`${k}:${c}`)}
-                      className={"block w-full truncate px-3 py-0.5 text-left " + (cat === `${k}:${c}` ? "bg-[#3a4f86] text-white" : "text-foreground/85 hover:bg-white/5")}>{c}</button>
+                      className={"block w-full truncate px-3 py-0.5 text-left " + (cat === `${k}:${c}` ? "bg-[#2f5ec4] text-white" : "text-[#d0d0d5] hover:bg-white/5")}>{c}</button>
                   ))}
                 </div>
               ))}
@@ -694,12 +811,12 @@ function Filmstrip({ c, m, thumb, w, pps }: { c: Clip; m?: ClipMedia; thumb?: st
   if (!m?.frames.length) {
     return thumb
       // eslint-disable-next-line @next/next/no-img-element
-      ? <img src={thumb} alt="" draggable={false} className="h-[56px] w-full object-cover opacity-90" style={{ filter: look }} />
-      : <div className="h-[56px] w-full bg-gradient-to-r from-[#33569a] to-[#1d3260]" />;
+      ? <img src={thumb} alt="" draggable={false} className="h-[46px] w-full object-cover opacity-90" style={{ filter: look }} />
+      : <div className="h-[46px] w-full bg-gradient-to-r from-[#2b4f93] to-[#1e3a6e]" />;
   }
   const tw = 32, n = Math.max(1, Math.ceil(w / tw)), dur = m.duration || c.dur || 1;
   return (
-    <div className="flex h-[56px] w-full overflow-hidden" style={{ filter: look }}>
+    <div className="flex h-[46px] w-full overflow-hidden" style={{ filter: look }}>
       {Array.from({ length: n }, (_, j) => {
         const t = c.in + ((j + 0.5) * tw / pps) * (c.speed || 1);
         const f = m.frames[Math.max(0, Math.min(m.frames.length - 1, Math.floor((t / dur) * m.frames.length)))];
@@ -711,16 +828,22 @@ function Filmstrip({ c, m, thumb, w, pps }: { c: Clip; m?: ClipMedia; thumb?: st
 }
 
 /** The clip's audio waveform under the filmstrip (blue, like Final Cut). */
-function Wave({ c, m, w }: { c: Clip; m?: ClipMedia; w: number }) {
-  const h = 32;
-  if (!m?.peaks.length) return <div className="h-[32px] w-full bg-[#1d3260]" />;
+function Wave({ c, m, w, pps }: { c: Clip; m?: ClipMedia; w: number; pps: number }) {
+  const h = 30;
+  if (!m?.peaks.length) return <div className="h-[30px] w-full bg-[#1d3a6b]" />;
   const dur = m.duration || c.dur || 1, n = m.peaks.length;
   const i0 = Math.floor((c.in / dur) * n), i1 = Math.max(i0 + 1, Math.ceil((c.out / dur) * n));
   const part = m.peaks.slice(i0, i1), vol = Math.min(1.6, c.volume || 0);
-  const pts = part.map((v, i) => `${(i / Math.max(1, part.length - 1)) * w},${h - Math.min(h - 1, v * vol * (h - 4))}`);
+  // The waveform shrinks under the audio fades, as Final Cut draws it.
+  const fi = Math.min(c.audioFadeIn ?? 0, len(c) / 2) * pps, fo = Math.min(c.audioFadeOut ?? 0, len(c) / 2) * pps;
+  const pts = part.map((v, i) => {
+    const x = (i / Math.max(1, part.length - 1)) * w;
+    const ramp = Math.min(1, fi > 0 ? x / fi : 1, fo > 0 ? (w - x) / fo : 1);
+    return `${x},${h - Math.min(h - 1, v * vol * ramp * (h - 4))}`;
+  });
   return (
-    <svg width={w} height={h} className="block bg-[#1d3260]" aria-hidden>
-      <polygon points={`0,${h} ${pts.join(" ")} ${w},${h}`} fill="#5b8de0" />
+    <svg width={w} height={h} className="block bg-[#1d3a6b]" aria-hidden>
+      <polygon points={`0,${h} ${pts.join(" ")} ${w},${h}`} fill="#6a9be6" />
     </svg>
   );
 }
