@@ -4,23 +4,29 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { exportEdit, type EditItem } from "@/app/actions";
 import { Film, Play, Plus, Sparkle, Trash } from "@/components/icons";
+import { AUDIO_FX, EFFECTS, TRANSITIONS, cats, fxFor } from "@/lib/editor-fx";
 
 export type EditorAsset = { id: string; url: string; thumb?: string; name: string; group: string };
 type Clip = EditItem & { key: string; dur: number };
 
-/** Looks: CSS for the live preview; the worker uses matching ffmpeg filters (EDIT_EFFECTS) on export. */
-const EFFECTS: { id: string; label: string; css: string }[] = [
-  { id: "", label: "None", css: "none" },
-  { id: "vivid", label: "Vivid", css: "saturate(1.4) contrast(1.1)" },
-  { id: "warm", label: "Warm", css: "sepia(0.25) saturate(1.2)" },
-  { id: "cool", label: "Cool", css: "hue-rotate(-12deg) saturate(1.05) brightness(1.02)" },
-  { id: "bright", label: "Bright", css: "brightness(1.15)" },
-  { id: "fade", label: "Faded", css: "contrast(0.85) brightness(1.08) saturate(0.85)" },
-  { id: "bw", label: "Black & white", css: "grayscale(1)" },
-  { id: "blur", label: "Blur", css: "blur(4px)" },
-  { id: "sharpen", label: "Sharpen", css: "contrast(1.08)" },
-];
-const cssFor = (id: string) => EFFECTS.find((e) => e.id === id)?.css ?? "none";
+/** Defaults for every option, so timelines saved before an option existed still load. */
+const DEFAULTS = {
+  volume: 1, effect: "", zoom: 1, text: "", speed: 1, brightness: 0, contrast: 1, saturation: 1, flip: false,
+  panX: 0, panY: 0, fadeIn: 0, fadeOut: 0, audioFx: "", transition: "", transitionDur: 0.6,
+};
+type Full = Required<EditItem> & { key: string; dur: number };
+const norm = (c: Clip): Full => ({ ...DEFAULTS, ...c } as Full);
+/** Seconds a clip takes on the timeline (speed changes it). */
+const len = (c: Clip) => (c.out - c.in) / (c.speed || 1);
+/** Live preview of the color board plus the clip's look. */
+const cssFor = (c: Clip | null) => {
+  if (!c) return "none";
+  const f = norm(c);
+  const board = f.brightness || f.contrast !== 1 || f.saturation !== 1
+    ? `brightness(${1 + f.brightness}) contrast(${f.contrast}) saturate(${f.saturation}) ` : "";
+  const look = fxFor(f.effect).css;
+  return (board + (look === "none" ? "" : look)).trim() || "none";
+};
 const fmt = (t: number) => {
   const m = Math.floor(t / 60), s = t - m * 60;
   return `${String(m).padStart(2, "0")}:${s.toFixed(1).padStart(4, "0")}`;
@@ -49,6 +55,8 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
   const [playing, setPlaying] = useState(false);
   const [pps, setPps] = useState(40); // timeline zoom: pixels per second
   const [dragKey, setDragKey] = useState<string | null>(null);
+  const [tab, setTab] = useState<"effects" | "transitions" | "audio">("effects");
+  const [cat, setCat] = useState("All");
   const [status, setStatus] = useState<{ kind: "ok" | "err" | "busy"; text: string } | null>(null);
   const video = useRef<HTMLVideoElement>(null);
   const loaded = useRef(false);
@@ -57,7 +65,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(storeKey) || "[]") as Clip[];
-      const ok = saved.filter((c) => byId.has(c.assetId));
+      const ok = saved.filter((c) => byId.has(c.assetId)).map(norm);
       if (ok.length) setClips(ok);
     } catch { /* private window or bad data: start empty */ }
     loaded.current = true;
@@ -69,16 +77,30 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
 
   const starts = useMemo(() => {
     let t = 0;
-    return clips.map((c) => { const s = t; t += c.out - c.in; return s; });
+    return clips.map((c) => { const s = t; t += len(c); return s; });
   }, [clips]);
-  const total = clips.reduce((n, c) => n + (c.out - c.in), 0);
+  const total = clips.reduce((n, c) => n + len(c), 0);
   const at = useCallback((t: number) => {
-    for (let i = 0; i < clips.length; i++) if (t < starts[i] + (clips[i].out - clips[i].in) - 1e-3) return i;
+    for (let i = 0; i < clips.length; i++) if (t < starts[i] + len(clips[i]) - 1e-3) return i;
     return clips.length - 1;
   }, [clips, starts]);
   const cur = clips.length ? at(Math.min(time, Math.max(0, total - 0.001))) : -1;
   const clip = cur >= 0 ? clips[cur] : null;
   const selected = clips.find((c) => c.key === sel) ?? null;
+  const selIndex = selected ? clips.indexOf(selected) : -1;
+
+  // Preview of fades and transitions: a dark (or white, for Bloom) wash at the clip's edges.
+  const wash = (() => {
+    if (!clip) return { opacity: 0, color: "#000" };
+    const f = norm(clip), u = time - starts[cur], L = len(clip), prev = cur > 0 ? norm(clips[cur - 1]) : null;
+    let o = 0, color = "#000";
+    if (f.fadeIn > 0 && u < f.fadeIn) o = Math.max(o, 1 - u / f.fadeIn);
+    if (f.fadeOut > 0 && u > L - f.fadeOut) o = Math.max(o, (u - (L - f.fadeOut)) / f.fadeOut);
+    const half = (x: Full) => Math.min(x.transitionDur, 2) / 2;
+    if (prev?.transition && u < half(prev)) { o = Math.max(o, 0.7 * (1 - u / half(prev))); if (prev.transition === "fadewhite") color = "#fff"; }
+    if (f.transition && cur < clips.length - 1 && u > L - half(f)) { o = Math.max(o, 0.7 * ((u - (L - half(f))) / half(f))); if (f.transition === "fadewhite") color = "#fff"; }
+    return { opacity: Math.min(1, o), color };
+  })();
 
   // Show the frame under the playhead (when paused, or after jumping to another clip).
   const syncVideo = useCallback((t: number, play: boolean) => {
@@ -88,7 +110,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
     const c = clips[i];
     const url = byId.get(c.assetId)?.url;
     if (!url) return;
-    const local = c.in + (t - starts[i]);
+    const local = c.in + (t - starts[i]) * (c.speed || 1);
     if (v.dataset.key !== c.key) {
       v.dataset.key = c.key;
       v.src = url;
@@ -101,6 +123,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
       if (play && v.paused) void v.play().catch(() => setPlaying(false));
     }
     v.volume = Math.min(1, c.volume);
+    v.playbackRate = c.speed || 1;
     if (!play) v.pause();
   }, [clips, at, total, starts, byId]);
 
@@ -116,12 +139,12 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
       if (v && i >= 0) {
         const c = clips[i];
         if (v.currentTime >= c.out - 0.04 || v.ended) {
-          const next = starts[i] + (c.out - c.in);
+          const next = starts[i] + len(c);
           if (i + 1 >= clips.length) { setPlaying(false); setTime(0); v.pause(); return; }
           setTime(next);
           syncVideo(next, true);
         } else {
-          setTime(starts[i] + Math.max(0, v.currentTime - c.in));
+          setTime(starts[i] + Math.max(0, v.currentTime - c.in) / (c.speed || 1));
         }
       }
       raf = requestAnimationFrame(tick);
@@ -135,17 +158,18 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
   const update = (key: string, patch: Partial<Clip>) => setClips((cs) => cs.map((c) => (c.key === key ? { ...c, ...patch } : c)));
   const add = async (a: EditorAsset) => {
     const dur = await probe(a.url);
-    const c: Clip = { key: newKey(), assetId: a.id, dur, in: 0, out: dur, volume: 1, effect: "", zoom: 1, text: "" };
+    const c: Clip = { ...DEFAULTS, key: newKey(), assetId: a.id, dur, in: 0, out: dur };
     setClips((cs) => [...cs, c]);
     setSel(c.key);
   };
   const remove = (key: string) => { setClips((cs) => cs.filter((c) => c.key !== key)); setSel(null); };
   const split = () => {
     if (!clip) return;
-    const local = clip.in + (time - starts[cur]);
+    const local = clip.in + (time - starts[cur]) * (clip.speed || 1);
     if (local - clip.in < MIN || clip.out - local < MIN) return;
-    const right: Clip = { ...clip, key: newKey(), in: local };
-    setClips((cs) => cs.flatMap((c) => (c.key === clip.key ? [{ ...c, out: local }, right] : [c])));
+    // The fade out and the transition into the next clip stay at the end; the fade in stays at the start.
+    const right: Clip = { ...clip, key: newKey(), in: local, fadeIn: 0 };
+    setClips((cs) => cs.flatMap((c) => (c.key === clip.key ? [{ ...c, out: local, fadeOut: 0, transition: "" }, right] : [c])));
     setSel(right.key);
   };
   const move = (from: string, before: string | null) => setClips((cs) => {
@@ -177,7 +201,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
     setSel(c.key);
     const x0 = e.clientX, in0 = c.in, out0 = c.out;
     const onMove = (m: PointerEvent) => {
-      const dt = (m.clientX - x0) / pps;
+      const dt = ((m.clientX - x0) / pps) * (c.speed || 1);
       if (side === "in") update(c.key, { in: Math.min(out0 - MIN, Math.max(0, in0 + dt)) });
       else update(c.key, { out: Math.max(in0 + MIN, Math.min(c.dur, out0 + dt)) });
     };
@@ -195,7 +219,8 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
     if (!clips.length) return setStatus({ kind: "err", text: "Add clips to the timeline first." });
     setPlaying(false);
     setStatus({ kind: "busy", text: "Starting your export…" });
-    const out = await exportEdit(projectId, clips.map(({ assetId, in: i, out: o, volume, effect, zoom, text }) => ({ assetId, in: i, out: o, volume, effect, zoom, text })));
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const out = await exportEdit(projectId, clips.map(({ key, dur, ...item }) => item));
     setStatus(out.ok
       ? { kind: "ok", text: "Exporting now. Your edited video shows up on the project page in about a minute." }
       : { kind: "err", text: out.error ?? "Export didn't start. Try again." });
@@ -253,7 +278,11 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
         <section className="panel flex flex-col items-center justify-center gap-2 p-3">
           <div className={"relative max-h-[56vh] overflow-hidden rounded-lg bg-black " + ratio + (aspect === "9:16" ? " h-[56vh]" : " w-full")}>
             <video ref={video} playsInline className="h-full w-full object-cover"
-              style={{ filter: cssFor(clip?.effect ?? ""), transform: `scale(${clip?.zoom ?? 1})` }} />
+              style={{ filter: cssFor(clip), transform: viewTransform(clip) }} />
+            {clip && fxFor(clip.effect).vignette && (
+              <div className="pointer-events-none absolute inset-0" style={{ background: "radial-gradient(ellipse at center, transparent 45%, rgba(0,0,0,.75) 100%)" }} />
+            )}
+            <div className="pointer-events-none absolute inset-0" style={{ background: wash.color, opacity: wash.opacity }} />
             {clip?.text && (
               <div className="pointer-events-none absolute inset-x-0 top-[78%] flex justify-center">
                 <span className="rounded bg-black/55 px-2 py-1 text-sm font-bold text-white">{clip.text}</span>
@@ -292,9 +321,41 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
               <label className="block space-y-1 text-xs"><span className="text-muted">Text on this clip</span>
                 <input value={selected.text} maxLength={60} placeholder="e.g. Comment LINK" className="input py-1.5"
                   onChange={(e) => update(selected.key, { text: e.target.value })} /></label>
+              <Slider label={`Speed ${(selected.speed ?? 1).toFixed(2)}x`} min={0.5} max={2} step={0.05} value={selected.speed ?? 1}
+                onChange={(v) => update(selected.key, { speed: v })} />
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-muted">Flip</span>
+                <button type="button" onClick={() => update(selected.key, { flip: !selected.flip })}
+                  className={"rounded-full border px-3 py-1 " + (selected.flip ? "border-gold text-gold" : "border-border")}>⇋ Mirror {selected.flip ? "on" : "off"}</button>
+              </div>
+              {selected.zoom > 1 && (
+                <div className="grid grid-cols-2 gap-2">
+                  <Slider label="Move left / right" min={-1} max={1} step={0.05} value={selected.panX ?? 0} onChange={(v) => update(selected.key, { panX: v })} />
+                  <Slider label="Move up / down" min={-1} max={1} step={0.05} value={selected.panY ?? 0} onChange={(v) => update(selected.key, { panY: v })} />
+                </div>
+              )}
+              <div className="space-y-2 border-t border-border pt-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold">Color board</h3>
+                  <button type="button" className="text-[11px] text-muted hover:text-gold"
+                    onClick={() => update(selected.key, { brightness: 0, contrast: 1, saturation: 1 })}>Reset</button>
+                </div>
+                <Slider label={`Exposure ${Math.round((selected.brightness ?? 0) * 100)}`} min={-0.3} max={0.3} step={0.01} value={selected.brightness ?? 0}
+                  onChange={(v) => update(selected.key, { brightness: v })} />
+                <Slider label={`Contrast ${Math.round((selected.contrast ?? 1) * 100)}%`} min={0.5} max={1.5} step={0.01} value={selected.contrast ?? 1}
+                  onChange={(v) => update(selected.key, { contrast: v })} />
+                <Slider label={`Saturation ${Math.round((selected.saturation ?? 1) * 100)}%`} min={0} max={2} step={0.01} value={selected.saturation ?? 1}
+                  onChange={(v) => update(selected.key, { saturation: v })} />
+              </div>
+              <div className="grid grid-cols-2 gap-2 border-t border-border pt-3">
+                <Slider label={`Fade in ${(selected.fadeIn ?? 0).toFixed(1)}s`} min={0} max={2} step={0.1} value={selected.fadeIn ?? 0}
+                  onChange={(v) => update(selected.key, { fadeIn: v })} />
+                <Slider label={`Fade out ${(selected.fadeOut ?? 0).toFixed(1)}s`} min={0} max={2} step={0.1} value={selected.fadeOut ?? 0}
+                  onChange={(v) => update(selected.key, { fadeOut: v })} />
+              </div>
               <button type="button" onClick={() => remove(selected.key)} className="btn-ghost w-full text-danger"><Trash className="h-4 w-4" /> Remove clip</button>
             </>
-          ) : <p className="text-sm text-muted">Select a clip on the timeline to trim it, change its volume, zoom, look or text.</p>}
+          ) : <p className="text-sm text-muted">Select a clip on the timeline to trim it, or change its volume, speed, zoom, color, fades, look or text.</p>}
         </section>
       </div>
 
@@ -314,7 +375,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
               <div className="relative mt-2 flex h-24"
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => { e.preventDefault(); if (dragKey) move(dragKey, null); setDragKey(null); }}>
-                {clips.map((c) => {
+                {clips.map((c, i) => {
                   const a = byId.get(c.assetId);
                   const on = c.key === sel;
                   return (
@@ -324,19 +385,26 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
                       onDrop={(e) => { e.preventDefault(); e.stopPropagation(); if (dragKey) move(dragKey, c.key); setDragKey(null); }}
                       onClick={(e) => { e.stopPropagation(); setSel(c.key); }}
                       className={"relative h-full shrink-0 cursor-grab overflow-hidden rounded-md border-2 bg-[#1d2a44] " + (on ? "border-gold" : "border-[#2f4a7a]")}
-                      style={{ width: Math.max(8, (c.out - c.in) * pps) }}
+                      style={{ width: Math.max(8, len(c) * pps) }}
                       title="Drag to move. Drag the edges to trim.">
                       {a?.thumb
                         // eslint-disable-next-line @next/next/no-img-element
-                        ? <img src={a.thumb} alt="" className="h-16 w-full object-cover opacity-80" style={{ filter: cssFor(c.effect) }} />
+                        ? <img src={a.thumb} alt="" className="h-16 w-full object-cover opacity-80" style={{ filter: cssFor(c) }} />
                         : <div className="h-16 w-full bg-gradient-to-r from-[#2f4a7a] to-[#1d2a44]" />}
                       <div className="flex h-8 items-center gap-1 px-1.5 text-[10px] text-white/90">
                         <span className="truncate">{a?.name}</span>
                         {c.effect && <Sparkle className="h-3 w-3 shrink-0 text-gold" />}
                         {c.text && <span className="shrink-0">T</span>}
+                        {(c.speed ?? 1) !== 1 && <span className="shrink-0 text-gold">{c.speed}x</span>}
+                        {c.audioFx && <span className="shrink-0" title="Audio effect">♪</span>}
                       </div>
                       <span onPointerDown={(e) => trim(e, c, "in")} className="absolute inset-y-0 left-0 w-2 cursor-ew-resize bg-gold/0 hover:bg-gold/70" />
                       <span onPointerDown={(e) => trim(e, c, "out")} className="absolute inset-y-0 right-0 w-2 cursor-ew-resize bg-gold/0 hover:bg-gold/70" />
+                      {c.transition && i < clips.length - 1 && (
+                        <button type="button" title={`Transition: ${TRANSITIONS.find((t) => t.id === c.transition)?.label}`}
+                          onClick={(e) => { e.stopPropagation(); setSel(c.key); setTab("transitions"); }}
+                          className="absolute right-2 top-1 rounded bg-gold px-1 text-[10px] font-bold leading-4 text-black">⋈</button>
+                      )}
                     </div>
                   );
                 })}
@@ -347,26 +415,91 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
           <p className="mt-2 text-[11px] text-muted">Space plays · S splits at the playhead · Delete removes the selected clip · drag clips to reorder, drag their edges to trim.</p>
         </section>
 
-        <section className="panel p-3">
-          <h2 className="eyebrow mb-2">Effects</h2>
-          {!selected && <p className="mb-2 text-xs text-muted">Select a clip, then tap a look.</p>}
-          <div className="grid grid-cols-3 gap-2">
-            {EFFECTS.map((e) => {
-              const a = selected ? byId.get(selected.assetId) : undefined;
-              return (
-                <button type="button" key={e.id || "none"} disabled={!selected} onClick={() => selected && update(selected.key, { effect: e.id })}
-                  className={"overflow-hidden rounded-lg border text-[10px] disabled:opacity-50 " + (selected?.effect === e.id ? "border-gold" : "border-border hover:border-gold/60")}>
-                  {a?.thumb
-                    // eslint-disable-next-line @next/next/no-img-element
-                    ? <img src={a.thumb} alt="" className="aspect-square w-full object-cover" style={{ filter: e.css }} />
-                    : <div className="aspect-square w-full bg-gradient-to-br from-gold/50 to-[#2f4a7a]" style={{ filter: e.css }} />}
-                  <span className="block truncate px-1 py-1">{e.label}</span>
-                </button>
-              );
-            })}
+        <section className="panel flex max-h-[70vh] flex-col p-3">
+          <div className="mb-2 flex gap-1 rounded-full border border-border p-0.5 text-xs">
+            {(["effects", "transitions", "audio"] as const).map((t) => (
+              <button type="button" key={t} onClick={() => { setTab(t); setCat("All"); }}
+                className={"flex-1 rounded-full px-2 py-1 capitalize " + (tab === t ? "gold-bg font-semibold text-black" : "text-muted hover:text-foreground")}>{t}</button>
+            ))}
+          </div>
+          <select value={cat} onChange={(e) => setCat(e.target.value)} className="input mb-2 py-1 text-xs" aria-label="Category">
+            {cats(tab === "effects" ? EFFECTS : tab === "transitions" ? TRANSITIONS : AUDIO_FX).map((c) => <option key={c}>{c}</option>)}
+          </select>
+          {!selected && <p className="mb-2 text-xs text-muted">Select a clip on the timeline first.</p>}
+          {tab === "transitions" && selected && selIndex === clips.length - 1 && (
+            <p className="mb-2 text-xs text-muted">A transition goes between this clip and the next one. Select a clip that has one after it.</p>
+          )}
+          {tab === "audio" && <p className="mb-2 text-[11px] text-muted">Audio effects are heard in the exported video.</p>}
+          <div className="min-h-0 overflow-y-auto">
+            {tab === "effects" && (
+              <div className="grid grid-cols-3 gap-2">
+                {EFFECTS.filter((e) => cat === "All" || e.cat === cat).map((e) => {
+                  const a = selected ? byId.get(selected.assetId) : undefined;
+                  return (
+                    <button type="button" key={e.id || "none"} disabled={!selected} onClick={() => selected && update(selected.key, { effect: e.id })}
+                      className={"overflow-hidden rounded-lg border text-[10px] disabled:opacity-50 " + (selected?.effect === e.id ? "border-gold" : "border-border hover:border-gold/60")}>
+                      <span className="relative block">
+                        {a?.thumb
+                          // eslint-disable-next-line @next/next/no-img-element
+                          ? <img src={a.thumb} alt="" className="aspect-square w-full object-cover" style={{ filter: e.css }} />
+                          : <span className="block aspect-square w-full bg-gradient-to-br from-gold/50 to-[#2f4a7a]" style={{ filter: e.css }} />}
+                        {e.vignette && <span className="absolute inset-0" style={{ background: "radial-gradient(ellipse at center, transparent 40%, rgba(0,0,0,.8) 100%)" }} />}
+                      </span>
+                      <span className="block truncate px-1 py-1">{e.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {tab === "transitions" && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  {TRANSITIONS.filter((t) => cat === "All" || t.cat === cat).map((t) => {
+                    const ok = !!selected && selIndex < clips.length - 1;
+                    return (
+                      <button type="button" key={t.id || "cut"} disabled={!ok} onClick={() => selected && update(selected.key, { transition: t.id })}
+                        className={"rounded-lg border px-2 py-2 text-left text-xs disabled:opacity-50 " + ((selected?.transition ?? "") === t.id ? "border-gold text-gold" : "border-border hover:border-gold/60")}>
+                        <span className="mr-1">{t.id ? "⋈" : "|"}</span>{t.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {selected?.transition && (
+                  <div className="mt-3">
+                    <Slider label={`Transition length ${(selected.transitionDur ?? 0.6).toFixed(1)}s`} min={0.2} max={2} step={0.1}
+                      value={selected.transitionDur ?? 0.6} onChange={(v) => update(selected.key, { transitionDur: v })} />
+                  </div>
+                )}
+              </>
+            )}
+            {tab === "audio" && (
+              <div className="grid grid-cols-2 gap-2">
+                {AUDIO_FX.filter((x) => cat === "All" || x.cat === cat).map((x) => (
+                  <button type="button" key={x.id || "none"} disabled={!selected} onClick={() => selected && update(selected.key, { audioFx: x.id })}
+                    className={"rounded-lg border px-2 py-2 text-left text-xs disabled:opacity-50 " + ((selected?.audioFx ?? "") === x.id ? "border-gold text-gold" : "border-border hover:border-gold/60")}>
+                    <span className="mr-1">♪</span>{x.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </section>
       </div>
     </div>
+  );
+}
+
+/** Zoom, mirror and move the preview the same way the export crops it. */
+function viewTransform(c: Clip | null) {
+  if (!c) return "none";
+  const z = c.zoom || 1, k = (z - 1) / (2 * z) * 100;
+  return `scale(${c.flip ? -z : z}, ${z}) translate(${-(c.panX ?? 0) * k * (c.flip ? -1 : 1)}%, ${-(c.panY ?? 0) * k}%)`;
+}
+
+function Slider({ label, min, max, step, value, onChange }: { label: string; min: number; max: number; step: number; value: number; onChange: (v: number) => void }) {
+  return (
+    <label className="block space-y-1 text-xs"><span className="text-muted">{label}</span>
+      <input type="range" min={min} max={max} step={step} value={value} className="w-full accent-[#d4af37]"
+        onChange={(e) => onChange(Number(e.target.value))} /></label>
   );
 }
