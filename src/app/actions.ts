@@ -383,7 +383,12 @@ export async function enhancePrompt(idea: string, scenes: number, talk: boolean,
   }
 }
 
-export type EditItem = { assetId: string; in: number; out: number; volume: number; effect: string; zoom: number; text: string };
+export type EditItem = {
+  assetId: string; in: number; out: number; volume: number; effect: string; zoom: number; text: string;
+  speed?: number; brightness?: number; contrast?: number; saturation?: number; flip?: boolean;
+  panX?: number; panY?: number; fadeIn?: number; fadeOut?: number; audioFx?: string;
+  transition?: string; transitionDur?: number;
+};
 
 /** The editor's Export button: the worker trims, styles and joins the timeline into a new "Edited video". */
 export async function exportEdit(projectId: string, items: EditItem[]): Promise<{ ok?: boolean; error?: string }> {
@@ -411,6 +416,18 @@ export async function exportEdit(projectId: string, items: EditItem[]): Promise<
     effect: String(i.effect ?? "").slice(0, 20),
     zoom: num(i.zoom, 1, 2, 1),
     text: String(i.text ?? "").slice(0, 60),
+    speed: num(i.speed, 0.5, 2, 1),
+    brightness: num(i.brightness, -0.3, 0.3, 0),
+    contrast: num(i.contrast, 0.5, 1.5, 1),
+    saturation: num(i.saturation, 0, 2, 1),
+    flip: Boolean(i.flip),
+    panX: num(i.panX, -1, 1, 0),
+    panY: num(i.panY, -1, 1, 0),
+    fadeIn: num(i.fadeIn, 0, 3, 0),
+    fadeOut: num(i.fadeOut, 0, 3, 0),
+    audioFx: String(i.audioFx ?? "").slice(0, 20),
+    transition: String(i.transition ?? "").slice(0, 20),
+    transitionDur: num(i.transitionDur, 0.2, 2, 0.6),
   }));
   const submit = process.env.WORKER_SUBMIT_URL;
   const secret = process.env.WORKER_SHARED_SECRET;

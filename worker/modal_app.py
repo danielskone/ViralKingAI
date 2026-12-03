@@ -377,62 +377,171 @@ def _join_clips(clips: list[bytes], w: int, h: int) -> bytes:
         return open(final, "rb").read()
 
 
-# The editor's looks (the web app previews them with matching CSS filters).
+# The editor's looks (the web app previews them with matching CSS filters in src/lib/editor-fx.ts).
+# {w} and {h} are the output size.
 EDIT_EFFECTS = {
-    "bw": "hue=s=0",
+    "vivid": "eq=saturation=1.4:contrast=1.1",
     "warm": "colorbalance=rs=.08:gs=.02:bs=-.08,eq=saturation=1.15",
     "cool": "colorbalance=rs=-.06:bs=.08",
-    "vivid": "eq=saturation=1.4:contrast=1.1",
-    "fade": "eq=contrast=0.85:brightness=0.05:saturation=0.85",
+    "teal": "colorbalance=rs=-.08:bs=.1:rh=.1:bh=-.08,eq=saturation=1.2:contrast=1.05",
     "bright": "eq=brightness=0.08",
+    "glow": "split[g0][g1];[g1]gblur=sigma=14[g2];[g0][g2]blend=all_mode=screen:all_opacity=0.45",
+    "artificial": "colorbalance=rh=.12:gh=.05:bh=-.05,eq=brightness=0.04:saturation=1.1",
+    "vignette": "vignette=PI/4",
+    "fade": "eq=contrast=0.85:brightness=0.05:saturation=0.85",
+    "bw": "hue=s=0",
+    "noir": "hue=s=0,eq=contrast=1.45:brightness=-0.03,vignette=PI/4",
+    "dream": "split[g0][g1];[g1]gblur=sigma=20[g2];[g0][g2]blend=all_mode=screen:all_opacity=0.6,eq=saturation=1.15",
+    "sepia": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
+    "tv50s": "hue=s=0,eq=contrast=1.25,noise=alls=22:allf=t,vignette=PI/4",
+    "agedfilm": ("colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,"
+                 "noise=alls=18:allf=t,eq=contrast=1.1,vignette=PI/4"),
+    "agedpaper": ("colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,"
+                  "eq=contrast=0.8:brightness=0.06"),
+    "noise": "noise=alls=30:allf=t",
+    "pixel": "scale={pw}:{ph}:flags=neighbor,scale={w}:{h}:flags=neighbor",
+    "alien": "hue=h=90:s=1.5",
+    "comic": "eq=contrast=1.5:saturation=1.6,unsharp=7:7:2",
+    "invert": "negate",
     "blur": "gblur=sigma=6",
+    "softfocus": "split[g0][g1];[g1]gblur=sigma=8[g2];[g0][g2]blend=all_mode=average",
     "sharpen": "unsharp=5:5:1.0",
 }
 
+# Transitions into the next clip (ffmpeg xfade names; the editor only offers these).
+EDIT_TRANSITIONS = {
+    "fade", "dissolve", "fadeblack", "fadewhite", "hblur", "pixelize", "wipeleft", "wiperight", "wipeup",
+    "diagtl", "circleopen", "radial", "slideleft", "slideright", "smoothleft", "squeezeh", "zoomin",
+}
+
+# Audio effects. The audio is 44.1 kHz stereo by the time these run.
+EDIT_AUDIO = {
+    "echo": "aecho=0.8:0.7:120:0.35",
+    "room": "aecho=0.8:0.6:40|70|110:0.35|0.25|0.15",
+    "hall": "aecho=0.8:0.8:90|180|320:0.4|0.3|0.2",
+    "bass": "bass=g=8",
+    "clear": "highpass=f=90,treble=g=4,acompressor=threshold=0.1:ratio=3",
+    "loud": "dynaudnorm=f=200",
+    "deep": "asetrate=37485,aresample=44100,atempo=1.1765",
+    "chipmunk": "asetrate=55125,aresample=44100,atempo=0.8",
+    "robot": "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75",
+    "radio": "highpass=f=300,lowpass=f=3000,acompressor=threshold=0.2:ratio=4,volume=1.4",
+    "phone": "highpass=f=500,lowpass=f=2400,volume=1.5",
+    "tremolo": "tremolo=f=6:d=0.6",
+}
+
+
+def _edit_num(it: dict, key: str, lo: float, hi: float, default: float) -> float:
+    try:
+        v = float(it.get(key) if it.get(key) is not None else default)
+    except (TypeError, ValueError):
+        v = default
+    return min(hi, max(lo, v))
+
+
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) < 1e6
+
 
 def _render_edit(clips: list[tuple[bytes, dict]], w: int, h: int) -> bytes:
-    """The editor's export: trim each clip, zoom, add its look, text and volume, then join them."""
+    """The editor's export: trim each clip, set its speed, zoom/pan/flip, color, look, text, fades,
+    volume and audio effect, then join them with each clip's transition into the next."""
     import subprocess
     import tempfile
 
     with tempfile.TemporaryDirectory() as d:
-        parts = []
+        parts, durs = [], []
         for i, (clip, it) in enumerate(clips):
             src, out = f"{d}/in{i}.mp4", f"{d}/part{i}.mp4"
             open(src, "wb").write(clip)
             start = max(0.0, float(it.get("in") or 0))
             end = max(start + 0.1, float(it.get("out") or start + 5))
-            zoom = min(2.0, max(1.0, float(it.get("zoom") or 1)))
-            vol = min(2.0, max(0.0, float(it["volume"] if it.get("volume") is not None else 1)))
+            speed = _edit_num(it, "speed", 0.5, 2.0, 1.0)
+            dur = (end - start) / speed
+            zoom = _edit_num(it, "zoom", 1.0, 2.0, 1.0)
+            vol = _edit_num(it, "volume", 0.0, 2.0, 1.0)
+            px, py = _edit_num(it, "panX", -1, 1, 0), _edit_num(it, "panY", -1, 1, 0)
             zw, zh = int(w * zoom / 2) * 2, int(h * zoom / 2) * 2
-            vf = (f"fps={FPS},scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
-                  f"crop={w}:{h}")
-            if EDIT_EFFECTS.get(it.get("effect") or ""):
-                vf += "," + EDIT_EFFECTS[it["effect"]]
+            vf = (f"setpts=(PTS-STARTPTS)/{speed:.3f},fps={FPS},"
+                  f"scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                  f"crop={w}:{h}:(iw-{w})*{(1 + px) / 2:.3f}:(ih-{h})*{(1 + py) / 2:.3f}")
+            if it.get("flip"):
+                vf += ",hflip"
+            br, ct, sat = (_edit_num(it, "brightness", -0.3, 0.3, 0), _edit_num(it, "contrast", 0.5, 1.5, 1),
+                           _edit_num(it, "saturation", 0.0, 2.0, 1))
+            if (br, ct, sat) != (0, 1, 1):
+                vf += f",eq=brightness={br:.3f}:contrast={ct:.3f}:saturation={sat:.3f}"
+            look = EDIT_EFFECTS.get(it.get("effect") or "")
+            if look:
+                vf += "," + look.format(w=w, h=h, pw=max(2, w // 24), ph=max(2, h // 24))
             text = (it.get("text") or "").strip()[:60]
             if text:
                 open(f"{d}/t{i}.txt", "w").write(text)
                 vf += (f",drawtext=fontfile={CAPTION_FONT}:textfile={d}/t{i}.txt:fontsize={int(h * 0.04)}:"
                        f"fontcolor=white:box=1:boxcolor=black@0.55:boxborderw={int(h * 0.012)}:"
                        f"x=(w-text_w)/2:y=h*0.78")
+            af = f"aresample=44100,aformat=channel_layouts=stereo,atempo={speed:.3f},volume={vol:.2f}"
+            if EDIT_AUDIO.get(it.get("audioFx") or ""):
+                af += "," + EDIT_AUDIO[it["audioFx"]]
+            fi = min(_edit_num(it, "fadeIn", 0, 3, 0), dur / 2)
+            fo = min(_edit_num(it, "fadeOut", 0, 3, 0), dur / 2)
+            if fi > 0:
+                vf += f",fade=t=in:st=0:d={fi:.2f}"
+                af += f",afade=t=in:st=0:d={fi:.2f}"
+            if fo > 0:
+                vf += f",fade=t=out:st={dur - fo:.3f}:d={fo:.2f}"
+                af += f",afade=t=out:st={dur - fo:.3f}:d={fo:.2f}"
             vf += ",setsar=1,format=yuv420p"
+            af += ",aresample=44100,aformat=channel_layouts=stereo"
             has_audio = subprocess.run(
                 ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", src],
                 capture_output=True, text=True,
             ).stdout.strip() != ""
             cmd = ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", src]
             if not has_audio:
-                cmd += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-shortest"]
-            cmd += ["-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0", "-vf", vf,
-                    "-af", f"volume={vol:.2f},aresample=44100,aformat=channel_layouts=stereo",
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "160k", out]
-            subprocess.run(cmd, check=True, capture_output=True)
+                cmd += ["-f", "lavfi", "-t", f"{end - start:.3f}", "-i", "anullsrc=r=44100:cl=stereo"]
+            cmd += ["-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0", "-vf", vf, "-af", af,
+                    "-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                    "-c:a", "aac", "-b:a", "160k", out]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"clip {i + 1}: {r.stderr[-400:]}")
             parts.append(out)
-        listing = f"{d}/list.txt"
-        open(listing, "w").write("".join(f"file '{p}'\n" for p in parts))
+            durs.append(float(subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", out],
+                capture_output=True, text=True).stdout.strip() or dur))
         final = f"{d}/full.mp4"
-        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy",
-                        "-movflags", "+faststart", final], check=True, capture_output=True)
+        trans = [(it.get("transition") or "") for _, it in clips[:-1]]
+        if not any(t in EDIT_TRANSITIONS for t in trans):
+            listing = f"{d}/list.txt"
+            open(listing, "w").write("".join(f"file '{p}'\n" for p in parts))
+            subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy",
+                            "-movflags", "+faststart", final], check=True, capture_output=True)
+            return open(final, "rb").read()
+        # Join in one pass: xfade/acrossfade where a clip has a transition, a plain concat elsewhere.
+        graph, v, a, length = [], "[0:v]", "[0:a]", durs[0]
+        for k in range(1, len(parts)):
+            _, it = clips[k - 1]
+            t = trans[k - 1]
+            nv, na = f"[v{k}]", f"[a{k}]"
+            if t in EDIT_TRANSITIONS:
+                td = min(_edit_num(it, "transitionDur", 0.2, 2.0, 0.6), durs[k - 1] / 2, durs[k] / 2)
+                graph.append(f"{v}[{k}:v]xfade=transition={t}:duration={td:.3f}:offset={length - td:.3f}{nv}")
+                graph.append(f"{a}[{k}:a]acrossfade=d={td:.3f}{na}")
+                length += durs[k] - td
+            else:
+                graph.append(f"{v}{a}[{k}:v][{k}:a]concat=n=2:v=1:a=1{nv}{na}")
+                length += durs[k]
+            v, a = nv, na
+        cmd = ["ffmpeg", "-y"]
+        for p in parts:
+            cmd += ["-i", p]
+        cmd += ["-filter_complex", ";".join(graph), "-map", v, "-map", a,
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "160k",
+                "-movflags", "+faststart", final]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"joining clips: {r.stderr[-400:]}")
         return open(final, "rb").read()
 
 
@@ -2019,7 +2128,7 @@ def render_edit(job_id: str):
 @modal.fastapi_endpoint(method="POST")
 async def edit(request: Request):
     """The editor's Export button: {"project_id", "owner_id", "items": [{path, in, out, volume, effect,
-    zoom, text}]}. The web app has already checked the signed-in user owns the project.
+    zoom, text, speed, color, flip, pan, fades, audioFx, transition}]}. The web app has already checked the signed-in user owns the project.
     Auth: Bearer WORKER_SHARED_SECRET."""
     import hmac
 
@@ -2044,7 +2153,12 @@ async def edit(request: Request):
         clean.append({"path": path, "in": float(it.get("in") or 0), "out": float(it.get("out") or 0),
                       "volume": float(it["volume"]) if it.get("volume") is not None else 1.0,
                       "effect": str(it.get("effect") or "")[:20], "zoom": float(it.get("zoom") or 1),
-                      "text": str(it.get("text") or "")[:60]})
+                      "text": str(it.get("text") or "")[:60],
+                      **{k: float(it[k]) for k in ("speed", "brightness", "contrast", "saturation", "panX", "panY",
+                                                   "fadeIn", "fadeOut", "transitionDur") if _is_num(it.get(k))},
+                      "flip": bool(it.get("flip")),
+                      "audioFx": str(it.get("audioFx") or "")[:20],
+                      "transition": str(it.get("transition") or "")[:20]})
     job = sb.table("generation_jobs").insert({
         "owner_id": owner_id, "project_id": project_id, "job_type": "render", "status": "queued",
         "input": {"items": clean},
