@@ -388,6 +388,8 @@ export type EditItem = {
   speed?: number; brightness?: number; contrast?: number; saturation?: number; flip?: boolean;
   panX?: number; panY?: number; fadeIn?: number; fadeOut?: number; audioFx?: string;
   transition?: string; transitionDur?: number;
+  /** Stacked effects and audio effects (newer timelines); `effect`/`audioFx` are the older single ones. */
+  effects?: string[]; audioFxs?: string[];
 };
 
 /** The editor's Export button: the worker trims, styles and joins the timeline into a new "Edited video". */
@@ -408,6 +410,7 @@ export async function exportEdit(projectId: string, items: EditItem[]): Promise<
     const n = Number(v);
     return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
   };
+  const idList = (v: unknown) => (Array.isArray(v) ? v : []).slice(0, 4).map((x) => String(x).slice(0, 20));
   const payload = items.map((i) => ({
     path: paths.get(String(i.assetId)),
     in: num(i.in, 0, 3600, 0),
@@ -428,6 +431,8 @@ export async function exportEdit(projectId: string, items: EditItem[]): Promise<
     audioFx: String(i.audioFx ?? "").slice(0, 20),
     transition: String(i.transition ?? "").slice(0, 20),
     transitionDur: num(i.transitionDur, 0.2, 2, 0.6),
+    effects: idList(i.effects ?? (i.effect ? [i.effect] : [])),
+    audioFxs: idList(i.audioFxs ?? (i.audioFx ? [i.audioFx] : [])),
   }));
   const submit = process.env.WORKER_SUBMIT_URL;
   const secret = process.env.WORKER_SHARED_SECRET;

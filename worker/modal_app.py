@@ -377,58 +377,146 @@ def _join_clips(clips: list[bytes], w: int, h: int) -> bytes:
         return open(final, "rb").read()
 
 
-# The editor's looks (the web app previews them with matching CSS filters in src/lib/editor-fx.ts).
-# {w} and {h} are the output size.
+# The editor's effects, named like Final Cut Pro's (the web app previews them with CSS in
+# src/lib/editor-fx.ts). {w}/{h} are the output size; {n} keeps filter labels unique when effects stack.
+_SEPIA = "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131"
+_GLOW = "split[g{n}a][g{n}b];[g{n}b]gblur=sigma={s}[g{n}c];[g{n}a][g{n}c]blend=all_mode={m}"
 EDIT_EFFECTS = {
-    "vivid": "eq=saturation=1.4:contrast=1.1",
+    # Blur
+    "blur": "gblur=sigma=6",
+    "defocus": "gblur=sigma=3,eq=brightness=0.02",
+    "directional": "avgblur=sizeX=18:sizeY=1",
+    "softfocus": _GLOW.replace("{s}", "8").replace("{m}", "average"),
+    "sharpen": "unsharp=5:5:1.0",
+    # Color
+    "colorboard": "eq=saturation=1.3:contrast=1.05",
+    "bw": "hue=s=0",
+    "broadcast": "eq=contrast=0.95:saturation=0.9",
+    "colorize": "hue=s=0,colorbalance=rs=.25:gs=.05:bs=-.2:rm=.2:bm=-.15,eq=saturation=2",
+    "huesat": "hue=h=10:s=1.5",
+    "sepia": _SEPIA,
+    "tint": "colorbalance=rs=-.15:gs=.02:bs=.2:rm=-.1:bm=.15",
     "warm": "colorbalance=rs=.08:gs=.02:bs=-.08,eq=saturation=1.15",
     "cool": "colorbalance=rs=-.06:bs=.08",
+    # Color Presets
+    "vivid": "eq=saturation=1.4:contrast=1.1",
     "teal": "colorbalance=rs=-.08:bs=.1:rh=.1:bh=-.08,eq=saturation=1.2:contrast=1.05",
-    "bright": "eq=brightness=0.08",
-    "glow": "split[g0][g1];[g1]gblur=sigma=14[g2];[g0][g2]blend=all_mode=screen:all_opacity=0.45",
-    "artificial": "colorbalance=rh=.12:gh=.05:bh=-.05,eq=brightness=0.04:saturation=1.1",
-    "vignette": "vignette=PI/4",
     "fade": "eq=contrast=0.85:brightness=0.05:saturation=0.85",
-    "bw": "hue=s=0",
-    "noir": "hue=s=0,eq=contrast=1.45:brightness=-0.03,vignette=PI/4",
-    "dream": "split[g0][g1];[g1]gblur=sigma=20[g2];[g0][g2]blend=all_mode=screen:all_opacity=0.6,eq=saturation=1.15",
-    "sepia": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
-    "tv50s": "hue=s=0,eq=contrast=1.25,noise=alls=22:allf=t,vignette=PI/4",
-    "agedfilm": ("colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,"
-                 "noise=alls=18:allf=t,eq=contrast=1.1,vignette=PI/4"),
-    "agedpaper": ("colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,"
-                  "eq=contrast=0.8:brightness=0.06"),
-    "noise": "noise=alls=30:allf=t",
-    "pixel": "scale={pw}:{ph}:flags=neighbor,scale={w}:{h}:flags=neighbor",
-    "alien": "hue=h=90:s=1.5",
+    "bleach": "eq=saturation=0.4:contrast=1.3",
+    "cinematic": "colorbalance=rs=-.08:bs=.1:rh=.1:bh=-.08,eq=saturation=1.2:contrast=1.12,vignette=PI/4",
+    # Comic Looks
     "comic": "eq=contrast=1.5:saturation=1.6,unsharp=7:7:2",
+    "comiccool": "eq=contrast=1.5:saturation=1.4,colorbalance=rs=-.05:bs=.15,unsharp=7:7:2",
+    "comicink": "hue=s=0,eq=contrast=3:brightness=0.1,unsharp=7:7:2.5",
+    "comicmono": "hue=s=0,eq=contrast=1.8,unsharp=7:7:2",
+    "comicsepia": _SEPIA + ",eq=contrast=1.5,unsharp=7:7:2",
+    "comicvintage": ("colorchannelmixer=.7:.4:.1:0:.2:.8:.1:0:.1:.3:.6,eq=contrast=1.4:saturation=1.2,"
+                     "unsharp=7:7:1.5,noise=alls=10:allf=t"),
+    # Distortion
+    "pixel": "scale={pw}:{ph}:flags=neighbor,scale={w}:{h}:flags=neighbor",
+    # Light
+    "bright": "eq=brightness=0.08",
+    "glow": _GLOW.replace("{s}", "14").replace("{m}", "screen:all_opacity=0.45"),
+    "bloom": _GLOW.replace("{s}", "24").replace("{m}", "screen:all_opacity=0.8") + ",eq=contrast=0.92",
+    "artificial": "colorbalance=rh=.12:gh=.05:bh=-.05,eq=brightness=0.04:saturation=1.1",
+    "spotlight": "eq=brightness=0.05,vignette=angle=PI/2.5",
+    # Looks
+    "noir": "hue=s=0,eq=contrast=1.45:brightness=-0.03,vignette=PI/4",
+    "dream": _GLOW.replace("{s}", "20").replace("{m}", "screen:all_opacity=0.6") + ",eq=saturation=1.15",
+    "nightvision": ("hue=s=0,colorchannelmixer=.2:.2:.2:0:.5:.6:.3:0:.1:.1:.1,eq=brightness=0.05,"
+                    "noise=alls=14:allf=t"),
+    # Masks
+    "vignette": "vignette=PI/4",
+    "graduated": "format=yuv420p,geq=lum='lum(X,Y)*(0.55+0.45*min(1,Y/(H*0.6)))':cb='cb(X,Y)':cr='cr(X,Y)'",
+    # Nostalgia
+    "tv50s": "hue=s=0,eq=contrast=1.25,noise=alls=22:allf=t,vignette=PI/4",
+    "agedfilm": _SEPIA + ",noise=alls=18:allf=t,eq=contrast=1.1,vignette=PI/4",
+    "agedpaper": _SEPIA + ",eq=contrast=0.8:brightness=0.06",
+    "super8": ("colorchannelmixer=.8:.3:.1:0:.2:.8:.1:0:.1:.2:.6,eq=saturation=1.3:contrast=1.1,gblur=sigma=0.8,"
+               "noise=alls=12:allf=t,vignette=PI/4"),
+    # Stylize
+    "noise": "noise=alls=30:allf=t",
+    "alien": "hue=h=90:s=1.5",
     "invert": "negate",
-    "blur": "gblur=sigma=6",
-    "softfocus": "split[g0][g1];[g1]gblur=sigma=8[g2];[g0][g2]blend=all_mode=average",
-    "sharpen": "unsharp=5:5:1.0",
 }
 
 # Transitions into the next clip (ffmpeg xfade names; the editor only offers these).
 EDIT_TRANSITIONS = {
-    "fade", "dissolve", "fadeblack", "fadewhite", "hblur", "pixelize", "wipeleft", "wiperight", "wipeup",
-    "diagtl", "circleopen", "radial", "slideleft", "slideright", "smoothleft", "squeezeh", "zoomin",
+    "hblur", "pixelize", "fade", "dissolve", "fadeblack", "fadegrays", "distance", "fadewhite",
+    "smoothleft", "smoothright", "smoothup", "smoothdown", "slideleft", "slideright", "slideup", "slidedown",
+    "squeezeh", "squeezev", "zoomin", "circlecrop", "rectcrop", "horzopen", "vertopen", "hlslice", "vuslice",
+    "wipeleft", "wiperight", "wipeup", "wipedown", "diagtl", "wipetl", "circleopen", "circleclose", "radial",
 }
 
-# Audio effects. The audio is 44.1 kHz stereo by the time these run.
+_ROBOT = "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75"
+
+
+def _pitch(f: float) -> str:
+    """Change the voice's pitch but keep its timing (the audio is 44.1 kHz here)."""
+    return f"asetrate={int(44100 * f)},aresample=44100,atempo={1 / f:.4f}"
+
+
+# Audio effects, named like Final Cut's. The audio is 44.1 kHz stereo by the time these run.
 EDIT_AUDIO = {
-    "echo": "aecho=0.8:0.7:120:0.35",
-    "room": "aecho=0.8:0.6:40|70|110:0.35|0.25|0.15",
-    "hall": "aecho=0.8:0.8:90|180|320:0.4|0.3|0.2",
-    "bass": "bass=g=8",
-    "clear": "highpass=f=90,treble=g=4,acompressor=threshold=0.1:ratio=3",
-    "loud": "dynaudnorm=f=200",
-    "deep": "asetrate=37485,aresample=44100,atempo=1.1765",
-    "chipmunk": "asetrate=55125,aresample=44100,atempo=0.8",
-    "robot": "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75",
+    # Distortion
+    "bitcrusher": "acrusher=bits=6:mode=log:aa=1",
+    "overdrive": "volume=3,asoftclip=type=tanh,volume=0.6",
     "radio": "highpass=f=300,lowpass=f=3000,acompressor=threshold=0.2:ratio=4,volume=1.4",
+    "shortwave": "highpass=f=400,lowpass=f=2200,acrusher=bits=10:mode=log,volume=1.4",
     "phone": "highpass=f=500,lowpass=f=2400,volume=1.5",
+    "television": "highpass=f=200,lowpass=f=5000",
+    "lowtech": "lowpass=f=4000,acrusher=bits=8",
+    # Echo
+    "echo": "aecho=0.8:0.7:120:0.35",
+    "stereodelay": "aecho=0.8:0.7:250|300:0.4|0.35",
+    "multitap": "aecho=0.8:0.8:150|300|450|600:0.4|0.3|0.2|0.1",
+    # EQ
+    "bass": "bass=g=8",
+    "lessbass": "bass=g=-10",
+    "lesstreble": "treble=g=-10",
+    "brighter": "treble=g=6",
+    "removehigh": "lowpass=f=4000",
+    "removelow": "highpass=f=150",
+    "muffled": "lowpass=f=600",
+    # Levels
+    "loud": "dynaudnorm=f=200",
+    "compressor": "acompressor=threshold=0.06:ratio=4:makeup=1.5",
+    "limiter": "alimiter=limit=0.5",
+    "noisegate": "agate=threshold=0.03",
+    # Modulation
     "tremolo": "tremolo=f=6:d=0.6",
+    "chorus": "chorus=0.7:0.9:55:0.4:0.25:2",
+    "flanger": "flanger=delay=2:depth=3:speed=0.3:regen=40",
+    "phaser": "aphaser=type=t:speed=0.5",
+    "vibrato": "vibrato=f=6:d=0.5",
+    # Spaces
+    "smallroom": "aecho=0.8:0.5:20|35|50:0.3|0.2|0.1",
+    "room": "aecho=0.8:0.6:40|70|110:0.35|0.25|0.15",
+    "largeroom": "aecho=0.8:0.8:60|110|170|240:0.4|0.3|0.2|0.12",
+    "hall": "aecho=0.8:0.8:90|180|320:0.4|0.3|0.2",
+    "cathedral": "aecho=0.8:0.9:350|700|1050:0.5|0.3|0.15,lowpass=f=6000",
+    # Specialized
+    "rumble": "highpass=f=80",
+    "humremove": "bandreject=f=60:w=4,bandreject=f=120:w=4",
+    "deesser": "deesser",
+    # Voice
+    "clear": "highpass=f=90,treble=g=4,acompressor=threshold=0.1:ratio=3",
+    "helium": _pitch(1.5),
+    "chipmunk": _pitch(1.25),
+    "deep": _pitch(0.85),
+    "monster": _pitch(0.7),
+    "robot": _ROBOT,
+    "alienvoice": _pitch(1.2) + ",flanger=delay=2:depth=4:speed=0.5",
+    "disguised": _pitch(0.9) + ",highpass=f=300,lowpass=f=3500",
+    "transformer": _pitch(0.75) + "," + _ROBOT,
 }
+
+
+def _edit_list(it: dict, many: str, one: str, known: dict) -> list[str]:
+    """A clip's stacked effects (newer timelines) or its single one (older), known ids only, max 4."""
+    raw = it.get(many)
+    ids = raw if isinstance(raw, list) else ([it.get(one)] if it.get(one) else [])
+    return [str(x) for x in ids if str(x) in known][:4]
 
 
 def _edit_num(it: dict, key: str, lo: float, hi: float, default: float) -> float:
@@ -478,9 +566,8 @@ def _render_edit(clips: list[tuple[bytes, dict]], w: int, h: int) -> bytes:
                            _edit_num(it, "saturation", 0.0, 2.0, 1))
             if (br, ct, sat) != (0, 1, 1):
                 vf += f",eq=brightness={br:.3f}:contrast={ct:.3f}:saturation={sat:.3f}"
-            look = EDIT_EFFECTS.get(it.get("effect") or "")
-            if look:
-                vf += "," + look.format(w=w, h=h, pw=max(2, w // 24), ph=max(2, h // 24))
+            for n, fx in enumerate(_edit_list(it, "effects", "effect", EDIT_EFFECTS)):
+                vf += "," + EDIT_EFFECTS[fx].format(w=w, h=h, pw=max(2, w // 24), ph=max(2, h // 24), n=n)
             text = (it.get("text") or "").strip()[:60]
             if text:
                 open(f"{d}/t{i}.txt", "w").write(text)
@@ -488,8 +575,8 @@ def _render_edit(clips: list[tuple[bytes, dict]], w: int, h: int) -> bytes:
                        f"fontcolor=white:box=1:boxcolor=black@0.55:boxborderw={int(h * 0.012)}:"
                        f"x=(w-text_w)/2:y=h*0.78")
             af = f"aresample=44100,aformat=channel_layouts=stereo,atempo={speed:.3f},volume={vol:.2f}"
-            if EDIT_AUDIO.get(it.get("audioFx") or ""):
-                af += "," + EDIT_AUDIO[it["audioFx"]]
+            for fx in _edit_list(it, "audioFxs", "audioFx", EDIT_AUDIO):
+                af += "," + EDIT_AUDIO[fx]
             fi = min(_edit_num(it, "fadeIn", 0, 3, 0), dur / 2)
             fo = min(_edit_num(it, "fadeOut", 0, 3, 0), dur / 2)
             if fi > 0:
@@ -2165,6 +2252,10 @@ async def edit(request: Request):
                                                    "fadeIn", "fadeOut", "transitionDur") if _is_num(it.get(k))},
                       "flip": bool(it.get("flip")),
                       "audioFx": str(it.get("audioFx") or "")[:20],
+                      "effects": [str(x)[:20] for x in (it.get("effects") or [])][:4]
+                      if isinstance(it.get("effects"), list) else [],
+                      "audioFxs": [str(x)[:20] for x in (it.get("audioFxs") or [])][:4]
+                      if isinstance(it.get("audioFxs"), list) else [],
                       "transition": str(it.get("transition") or "")[:20]})
     job = sb.table("generation_jobs").insert({
         "owner_id": owner_id, "project_id": project_id, "job_type": "render", "status": "queued",
