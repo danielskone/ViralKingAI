@@ -382,3 +382,52 @@ export async function enhancePrompt(idea: string, scenes: number, talk: boolean,
     return { error: "The AI took too long. Try again in a moment." };
   }
 }
+
+export type EditItem = { assetId: string; in: number; out: number; volume: number; effect: string; zoom: number; text: string };
+
+/** The editor's Export button: the worker trims, styles and joins the timeline into a new "Edited video". */
+export async function exportEdit(projectId: string, items: EditItem[]): Promise<{ ok?: boolean; error?: string }> {
+  if (!Array.isArray(items) || !items.length) return { error: "Add at least one clip to the timeline." };
+  if (items.length > 60) return { error: "That's a lot of clips. Keep it to 60 or fewer." };
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: "Please sign in again." };
+  // Row-level security only returns this user's own project and files.
+  const { data: project } = await supabase.from("projects").select("id").eq("id", projectId).maybeSingle();
+  if (!project) return { error: "Project not found." };
+  const ids = [...new Set(items.map((i) => String(i.assetId)))];
+  const { data: rows } = await supabase.from("assets").select("id, storage_path").in("id", ids);
+  const paths = new Map((rows ?? []).map((r) => [r.id, r.storage_path as string]));
+  if (ids.some((id) => !paths.has(id))) return { error: "One of the clips is gone. Remove it and try again." };
+  const num = (v: unknown, lo: number, hi: number, d: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+  };
+  const payload = items.map((i) => ({
+    path: paths.get(String(i.assetId)),
+    in: num(i.in, 0, 3600, 0),
+    out: num(i.out, 0.1, 3600, 5),
+    volume: num(i.volume, 0, 2, 1),
+    effect: String(i.effect ?? "").slice(0, 20),
+    zoom: num(i.zoom, 1, 2, 1),
+    text: String(i.text ?? "").slice(0, 60),
+  }));
+  const submit = process.env.WORKER_SUBMIT_URL;
+  const secret = process.env.WORKER_SHARED_SECRET;
+  const url = process.env.WORKER_EDIT_URL ?? submit?.replace("-submit.", "-edit.");
+  if (!url || !secret) return { error: "The AI worker isn't connected yet." };
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ project_id: projectId, owner_id: user.id, items: payload }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok) return { error: `Export didn't start (error ${res.status}). Try again.` };
+  } catch {
+    return { error: "Export didn't start. Try again in a moment." };
+  }
+  revalidatePath(`/projects/${projectId}`);
+  return { ok: true };
+}

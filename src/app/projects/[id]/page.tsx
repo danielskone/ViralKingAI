@@ -97,10 +97,15 @@ export default async function ProjectPage({
               ))}
             </div>
           </div>
-          <form action={deleteProject}>
-            <input type="hidden" name="id" value={project.id} />
-            <button className="btn-ghost text-danger"><Trash className="h-4 w-4" /> Delete</button>
-          </form>
+          <div className="flex items-center gap-2">
+            {clips.length > 0 && (
+              <Link href={`/projects/${project.id}/edit`} className="rounded-full gold-bg px-4 py-2 text-sm font-semibold text-black"><Film className="mr-1 inline h-4 w-4" /> Open editor</Link>
+            )}
+            <form action={deleteProject}>
+              <input type="hidden" name="id" value={project.id} />
+              <button className="btn-ghost text-danger"><Trash className="h-4 w-4" /> Delete</button>
+            </form>
+          </div>
         </div>
 
         <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
