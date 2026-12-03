@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { exportEdit, type EditItem } from "@/app/actions";
 import { Film, Play, Plus, Sparkle, Trash } from "@/components/icons";
 import { AUDIO_FX, EFFECTS, TRANSITIONS, cats, fxFor } from "@/lib/editor-fx";
+import { AudioPreview, PITCH, transitionLook } from "@/lib/editor-preview";
 
 export type EditorAsset = { id: string; url: string; thumb?: string; name: string; group: string };
 type Clip = EditItem & { key: string; dur: number };
@@ -59,6 +60,9 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
   const [cat, setCat] = useState("All");
   const [status, setStatus] = useState<{ kind: "ok" | "err" | "busy"; text: string } | null>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const nextVideo = useRef<HTMLVideoElement>(null);
+  const audio = useRef<AudioPreview | null>(null);
+  const cors = useRef(true); // load clips with crossOrigin so Web Audio can hear them; off if the host refuses
   const loaded = useRef(false);
 
   // Restore the last timeline for this project (links are re-signed on every visit, so only ids are kept).
@@ -89,18 +93,34 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
   const selected = clips.find((c) => c.key === sel) ?? null;
   const selIndex = selected ? clips.indexOf(selected) : -1;
 
-  // Preview of fades and transitions: a dark (or white, for Bloom) wash at the clip's edges.
-  const wash = (() => {
-    if (!clip) return { opacity: 0, color: "#000" };
-    const f = norm(clip), u = time - starts[cur], L = len(clip), prev = cur > 0 ? norm(clips[cur - 1]) : null;
-    let o = 0, color = "#000";
+  // Preview of fades: a dark wash at the clip's start or end.
+  const fadeWash = (() => {
+    if (!clip) return 0;
+    const f = norm(clip), u = time - starts[cur], L = len(clip);
+    let o = 0;
     if (f.fadeIn > 0 && u < f.fadeIn) o = Math.max(o, 1 - u / f.fadeIn);
     if (f.fadeOut > 0 && u > L - f.fadeOut) o = Math.max(o, (u - (L - f.fadeOut)) / f.fadeOut);
-    const half = (x: Full) => Math.min(x.transitionDur, 2) / 2;
-    if (prev?.transition && u < half(prev)) { o = Math.max(o, 0.7 * (1 - u / half(prev))); if (prev.transition === "fadewhite") color = "#fff"; }
-    if (f.transition && cur < clips.length - 1 && u > L - half(f)) { o = Math.max(o, 0.7 * ((u - (L - half(f))) / half(f))); if (f.transition === "fadewhite") color = "#fff"; }
-    return { opacity: Math.min(1, o), color };
+    return Math.min(1, o);
   })();
+
+  // Preview of the transition into the next clip: during its last seconds the next clip is drawn on top.
+  const next = cur >= 0 && cur < clips.length - 1 ? clips[cur + 1] : null;
+  const trDur = clip && next && clip.transition
+    ? Math.min(clip.transitionDur ?? 0.6, len(clip) / 2, len(next) / 2) : 0;
+  const trP = clip && trDur > 0 ? (time - starts[cur] - (len(clip) - trDur)) / trDur : -1;
+  const tr = clip && next && trP >= 0 ? transitionLook(clip.transition ?? "", trP) : null;
+
+  // Keep the next clip's first frame ready in the overlay video.
+  useEffect(() => {
+    const v = nextVideo.current;
+    if (!v || !next) return;
+    const url = byId.get(next.assetId)?.url;
+    if (!url || v.dataset.key === `${next.key}:${next.in}`) return;
+    v.dataset.key = `${next.key}:${next.in}`;
+    if (cors.current) v.crossOrigin = "anonymous"; else v.removeAttribute("crossorigin");
+    v.src = url;
+    v.addEventListener("loadedmetadata", () => { v.currentTime = next.in; }, { once: true });
+  }, [next, byId]);
 
   // Show the frame under the playhead (when paused, or after jumping to another clip).
   const syncVideo = useCallback((t: number, play: boolean) => {
@@ -113,6 +133,15 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
     const local = c.in + (t - starts[i]) * (c.speed || 1);
     if (v.dataset.key !== c.key) {
       v.dataset.key = c.key;
+      if (cors.current) v.crossOrigin = "anonymous"; else v.removeAttribute("crossorigin");
+      // If the file host refuses cross-origin loading, play it plainly (no live audio effects).
+      v.onerror = () => {
+        if (!cors.current || audio.current?.on) return;
+        cors.current = false;
+        v.removeAttribute("crossorigin");
+        v.dataset.key = "";
+        syncVideo(t, play);
+      };
       v.src = url;
       v.addEventListener("loadedmetadata", () => {
         v.currentTime = local;
@@ -122,8 +151,20 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
       if (Math.abs(v.currentTime - local) > 0.15) v.currentTime = local;
       if (play && v.paused) void v.play().catch(() => setPlaying(false));
     }
-    v.volume = Math.min(1, c.volume);
-    v.playbackRate = c.speed || 1;
+    // Live audio effects through Web Audio (needs a click first, which Play is).
+    if (play && cors.current) {
+      audio.current ??= new AudioPreview();
+      if (audio.current.attach(v)) audio.current.resume();
+    }
+    const fx = c.audioFx ?? "";
+    if (audio.current?.on) {
+      v.volume = 1;
+      audio.current.volume(c.volume);
+      audio.current.set(fx);
+    } else v.volume = Math.min(1, c.volume);
+    const pitch = PITCH[fx] ?? 1;
+    v.preservesPitch = pitch === 1;
+    v.playbackRate = (c.speed || 1) * pitch;
     if (!play) v.pause();
   }, [clips, at, total, starts, byId]);
 
@@ -277,12 +318,19 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
 
         <section className="panel flex flex-col items-center justify-center gap-2 p-3">
           <div className={"relative max-h-[56vh] overflow-hidden rounded-lg bg-black " + ratio + (aspect === "9:16" ? " h-[56vh]" : " w-full")}>
-            <video ref={video} playsInline className="h-full w-full object-cover"
-              style={{ filter: cssFor(clip), transform: viewTransform(clip) }} />
+            <div className="absolute inset-0" style={tr?.out}>
+              <video ref={video} playsInline className="h-full w-full object-cover"
+                style={{ filter: cssFor(clip), transform: viewTransform(clip) }} />
+            </div>
+            <div className="pointer-events-none absolute inset-0" style={{ ...(tr?.in ?? {}), visibility: tr ? "visible" : "hidden" }}>
+              <video ref={nextVideo} muted playsInline preload="auto" className="h-full w-full object-cover"
+                style={{ filter: cssFor(next), transform: viewTransform(next) }} />
+            </div>
+            {tr?.wash && <div className="pointer-events-none absolute inset-0" style={{ background: tr.wash.color, opacity: tr.wash.opacity }} />}
             {clip && fxFor(clip.effect).vignette && (
               <div className="pointer-events-none absolute inset-0" style={{ background: "radial-gradient(ellipse at center, transparent 45%, rgba(0,0,0,.75) 100%)" }} />
             )}
-            <div className="pointer-events-none absolute inset-0" style={{ background: wash.color, opacity: wash.opacity }} />
+            <div className="pointer-events-none absolute inset-0 bg-black" style={{ opacity: fadeWash }} />
             {clip?.text && (
               <div className="pointer-events-none absolute inset-x-0 top-[78%] flex justify-center">
                 <span className="rounded bg-black/55 px-2 py-1 text-sm font-bold text-white">{clip.text}</span>
@@ -429,7 +477,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
           {tab === "transitions" && selected && selIndex === clips.length - 1 && (
             <p className="mb-2 text-xs text-muted">A transition goes between this clip and the next one. Select a clip that has one after it.</p>
           )}
-          {tab === "audio" && <p className="mb-2 text-[11px] text-muted">Audio effects are heard in the exported video.</p>}
+          {tab === "audio" && <p className="mb-2 text-[11px] text-muted">Press Play to hear the effect. Deep Voice and Chipmunk preview a little slower or faster; the export keeps the timing.</p>}
           <div className="min-h-0 overflow-y-auto">
             {tab === "effects" && (
               <div className="grid grid-cols-3 gap-2">
