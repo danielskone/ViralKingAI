@@ -377,6 +377,65 @@ def _join_clips(clips: list[bytes], w: int, h: int) -> bytes:
         return open(final, "rb").read()
 
 
+# The editor's looks (the web app previews them with matching CSS filters).
+EDIT_EFFECTS = {
+    "bw": "hue=s=0",
+    "warm": "colorbalance=rs=.08:gs=.02:bs=-.08,eq=saturation=1.15",
+    "cool": "colorbalance=rs=-.06:bs=.08",
+    "vivid": "eq=saturation=1.4:contrast=1.1",
+    "fade": "eq=contrast=0.85:brightness=0.05:saturation=0.85",
+    "bright": "eq=brightness=0.08",
+    "blur": "gblur=sigma=6",
+    "sharpen": "unsharp=5:5:1.0",
+}
+
+
+def _render_edit(clips: list[tuple[bytes, dict]], w: int, h: int) -> bytes:
+    """The editor's export: trim each clip, zoom, add its look, text and volume, then join them."""
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        parts = []
+        for i, (clip, it) in enumerate(clips):
+            src, out = f"{d}/in{i}.mp4", f"{d}/part{i}.mp4"
+            open(src, "wb").write(clip)
+            start = max(0.0, float(it.get("in") or 0))
+            end = max(start + 0.1, float(it.get("out") or start + 5))
+            zoom = min(2.0, max(1.0, float(it.get("zoom") or 1)))
+            vol = min(2.0, max(0.0, float(it["volume"] if it.get("volume") is not None else 1)))
+            zw, zh = int(w * zoom / 2) * 2, int(h * zoom / 2) * 2
+            vf = (f"fps={FPS},scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                  f"crop={w}:{h}")
+            if EDIT_EFFECTS.get(it.get("effect") or ""):
+                vf += "," + EDIT_EFFECTS[it["effect"]]
+            text = (it.get("text") or "").strip()[:60]
+            if text:
+                open(f"{d}/t{i}.txt", "w").write(text)
+                vf += (f",drawtext=fontfile={CAPTION_FONT}:textfile={d}/t{i}.txt:fontsize={int(h * 0.04)}:"
+                       f"fontcolor=white:box=1:boxcolor=black@0.55:boxborderw={int(h * 0.012)}:"
+                       f"x=(w-text_w)/2:y=h*0.78")
+            vf += ",setsar=1,format=yuv420p"
+            has_audio = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", src],
+                capture_output=True, text=True,
+            ).stdout.strip() != ""
+            cmd = ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", src]
+            if not has_audio:
+                cmd += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-shortest"]
+            cmd += ["-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0", "-vf", vf,
+                    "-af", f"volume={vol:.2f},aresample=44100,aformat=channel_layouts=stereo",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "160k", out]
+            subprocess.run(cmd, check=True, capture_output=True)
+            parts.append(out)
+        listing = f"{d}/list.txt"
+        open(listing, "w").write("".join(f"file '{p}'\n" for p in parts))
+        final = f"{d}/full.mp4"
+        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy",
+                        "-movflags", "+faststart", final], check=True, capture_output=True)
+        return open(final, "rb").read()
+
+
 def _exact_lines(idea: str, n: int) -> list[str | None] | None:
     """If the customer put the spoken words in quotes, split exactly those words across the
     n scenes (whole sentences, balanced by length) so the avatar says them word for word.
@@ -1928,6 +1987,70 @@ def talk_smoke():
 
 
 # --------------------------------------------------------------------------- web entry point
+
+
+@app.function(image=gpu_image, secrets=secrets, cpu=4, memory=8192, timeout=1800)
+def render_edit(job_id: str):
+    """Render the editor's timeline into a new "Edited video" on the project page."""
+    sb = _sb()
+    job = sb.table("generation_jobs").select("*").eq("id", job_id).single().execute().data
+    inp = job.get("input") or {}
+    t0 = time.time()
+    try:
+        sb.table("generation_jobs").update({"status": "running"}).eq("id", job_id).execute()
+        project = sb.table("projects").select("*").eq("id", job["project_id"]).single().execute().data
+        w, h = FULL_SIZES.get(project.get("aspect_ratio") or "9:16", FULL_SIZES["9:16"])
+        clips = [(sb.storage.from_("media").download(it["path"]), it) for it in inp["items"]]
+        data = _render_edit(clips, w, h)
+        path = f"{project['owner_id']}/{project['id']}/generated/{job_id}-edit.mp4"
+        sb.storage.from_("media").upload(path, data, {"content-type": "video/mp4", "upsert": "true"})
+        sb.table("assets").insert({
+            "owner_id": project["owner_id"], "project_id": project["id"], "kind": "export",
+            "storage_path": path, "file_name": "Edited video.mp4", "mime_type": "video/mp4",
+            "size_bytes": len(data),
+        }).execute()
+        _finish(sb, job_id, output={"storage_path": path}, gpu_seconds=round(time.time() - t0, 1))
+    except Exception as e:  # noqa: BLE001
+        print(f"edit render failed: {e!r}", flush=True)
+        sb.table("generation_jobs").update({"status": "failed", "error": str(e)[:500]}).eq("id", job_id).execute()
+
+
+@app.function(image=web_image, secrets=secrets)
+@modal.fastapi_endpoint(method="POST")
+async def edit(request: Request):
+    """The editor's Export button: {"project_id", "owner_id", "items": [{path, in, out, volume, effect,
+    zoom, text}]}. The web app has already checked the signed-in user owns the project.
+    Auth: Bearer WORKER_SHARED_SECRET."""
+    import hmac
+
+    auth = request.headers.get("authorization", "")
+    expected = f"Bearer {os.environ['WORKER_SHARED_SECRET']}"
+    if not hmac.compare_digest(auth.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    body = await request.json()
+    project_id, owner_id = str(body.get("project_id", "")), str(body.get("owner_id", ""))
+    items = body.get("items") or []
+    if not (0 < len(items) <= 60):
+        raise HTTPException(status_code=400, detail="add 1-60 clips to the timeline")
+    sb = _sb()
+    project = sb.table("projects").select("id, owner_id").eq("id", project_id).maybe_single().execute()
+    if not project or not project.data or project.data["owner_id"] != owner_id:
+        raise HTTPException(status_code=404, detail="project not found")
+    clean = []
+    for it in items:
+        path = str(it.get("path", ""))
+        if not path.startswith(f"{owner_id}/") or ".." in path:  # only the owner's own files
+            raise HTTPException(status_code=400, detail="bad clip")
+        clean.append({"path": path, "in": float(it.get("in") or 0), "out": float(it.get("out") or 0),
+                      "volume": float(it["volume"]) if it.get("volume") is not None else 1.0,
+                      "effect": str(it.get("effect") or "")[:20], "zoom": float(it.get("zoom") or 1),
+                      "text": str(it.get("text") or "")[:60]})
+    job = sb.table("generation_jobs").insert({
+        "owner_id": owner_id, "project_id": project_id, "job_type": "render", "status": "queued",
+        "input": {"items": clean},
+    }).execute().data[0]
+    render_edit.spawn(job["id"])
+    return {"ok": True, "job_id": job["id"]}
 
 
 @app.function(image=web_image, secrets=secrets)
