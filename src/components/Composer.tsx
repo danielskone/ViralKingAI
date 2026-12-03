@@ -7,9 +7,54 @@ import { uploadToLibrary } from "@/components/LibraryUpload";
 import ProductLink from "@/components/ProductLink";
 import { CTA_OPTIONS, DEFAULT_CTA } from "@/lib/cta";
 import { UGC_SCRIPTS, type UgcScript } from "@/lib/ugc-scripts";
-import { Arrow, Box, Check, ChevronDown, Layers, Mic, Play, Plus, Ratio, Sparkle, User } from "@/components/icons";
+import Link from "next/link";
+import { Arrow, Box, Check, ChevronDown, Film, Layers, Mic, Play, Plus, Ratio, Sparkle, User } from "@/components/icons";
 
 type Item = { id: string; url?: string; thumb?: string; file_name: string | null };
+export type StudioProject = { id: string; title: string; thumb?: string };
+
+/** Opens the Final Cut style Studio editor on one of the user's projects. */
+function StudioMenu({ projects }: { projects: StudioProject[] }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const close = (e: MouseEvent | TouchEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", close);
+    document.addEventListener("touchstart", close);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("touchstart", close);
+      document.removeEventListener("keydown", esc);
+    };
+  }, []);
+  return (
+    <div ref={ref} className="relative">
+      <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}
+        title="Cut, trim and add effects, transitions and sound to your scenes, like Final Cut Pro"
+        className={"chip" + (open ? " chip-on" : "")}>
+        <Film className="h-4 w-4" /> Studio editor
+        <ChevronDown className={"h-3.5 w-3.5 opacity-70 transition " + (open ? "rotate-180" : "")} />
+      </button>
+      {open && (
+        <div role="menu" className="absolute left-0 top-full z-40 mt-2 max-h-[60vh] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-gold/30 bg-panel p-1.5 shadow-2xl shadow-black/60">
+          <p className="eyebrow px-3 pb-1 pt-1.5">Edit a project in the Studio</p>
+          {projects.length ? projects.map((p) => (
+            <Link key={p.id} href={`/projects/${p.id}/edit`} role="menuitem"
+              className="flex items-center gap-3 rounded-xl px-2 py-1.5 text-sm text-foreground transition hover:bg-card">
+              {p.thumb
+                // eslint-disable-next-line @next/next/no-img-element
+                ? <img src={p.thumb} alt="" loading="lazy" className="h-10 w-8 shrink-0 rounded-md object-cover" />
+                : <span className="flex h-10 w-8 shrink-0 items-center justify-center rounded-md bg-card text-muted"><Film className="h-4 w-4" /></span>}
+              <span className="min-w-0 flex-1 truncate">{p.title || "Untitled ad"}</span>
+            </Link>
+          )) : <p className="px-3 py-2 text-sm text-muted">Make your first ad, then open it here to edit it.</p>}
+        </div>
+      )}
+    </div>
+  );
+}
 
 const STARTERS = [
   { label: "Product hero", text: "Slow cinematic push-in on the product on a dark marble pedestal, soft golden rim light, floating dust particles, luxury commercial look." },
@@ -312,7 +357,7 @@ function ScriptMenu({ onPick }: { onPick: (s: UgcScript) => void }) {
   );
 }
 
-export default function Composer({ products, avatars, userId }: { products: Item[]; avatars: Item[]; userId: string }) {
+export default function Composer({ products, avatars, userId, projects = [] }: { products: Item[]; avatars: Item[]; userId: string; projects?: StudioProject[] }) {
   const [idea, setIdea] = useState("");
   const [product, setProduct] = useState<string | null>(null);
   const [avatar, setAvatar] = useState<string | null>(null);
@@ -437,6 +482,7 @@ export default function Composer({ products, avatars, userId }: { products: Item
         <button type="button" onClick={editCaption} title="Words that stay on screen for the whole video" className={"chip max-w-[14rem]" + (caption ? " chip-on" : "")}>
           <Plus className="h-4 w-4 shrink-0" /> <span className="truncate">{caption ? `Caption: ${caption.title}` : "Caption"}</span>
         </button>
+        <StudioMenu projects={projects} />
         {product && !avatar && (
           <button type="button" onClick={() => setModelShot(!modelShot)} className={"chip" + (modelShot ? " chip-on" : "")}>
             <Sparkle className="h-4 w-4" /> On a model

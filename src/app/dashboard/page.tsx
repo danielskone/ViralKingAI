@@ -53,6 +53,10 @@ export default async function Dashboard() {
               userId={user!.id}
               products={lib.filter((i) => i.kind === "product")}
               avatars={lib.filter((i) => i.kind === "avatar")}
+              projects={(projects ?? []).slice(0, 12).map((p) => {
+                const c = coverBy.get(p.id); // a still image only: a clip with no thumbnail would be a whole video
+                return { id: p.id, title: p.title, thumb: c && (c.thumb_path || !isVideo(c.kind, c.mime_type)) ? c.thumb : undefined };
+              })}
             />
           </div>
         </section>
