@@ -115,6 +115,7 @@ export const AUDIO_FX: { id: string; label: string; cat: string }[] = [
   { id: "echo", label: "Echo Delay", cat: "Echo" },
   { id: "stereodelay", label: "Stereo Delay", cat: "Echo" },
   { id: "multitap", label: "Multi-Tap", cat: "Echo" },
+  { id: "eq", label: "Channel EQ", cat: "EQ" },
   { id: "bass", label: "Bass Enhancer", cat: "EQ" },
   { id: "lessbass", label: "Less Bass", cat: "EQ" },
   { id: "lesstreble", label: "Less Treble", cat: "EQ" },

@@ -471,6 +471,7 @@ EDIT_AUDIO = {
     "stereodelay": "aecho=0.8:0.7:250|300:0.4|0.35",
     "multitap": "aecho=0.8:0.8:150|300|450|600:0.4|0.3|0.2|0.1",
     # EQ
+    "eq": "anull",
     "bass": "bass=g=8",
     "lessbass": "bass=g=-10",
     "lesstreble": "treble=g=-10",
@@ -510,6 +511,67 @@ EDIT_AUDIO = {
     "disguised": _pitch(0.9) + ",highpass=f=300,lowpass=f=3500",
     "transformer": _pitch(0.75) + "," + _ROBOT,
 }
+
+
+def _db(v: float) -> float:
+    return 10 ** (v / 20)
+
+
+def _pro_audio(fx: str, raw) -> str | None:
+    """The pro effects' own settings (editor's audio-params.ts): a real compressor, limiter, gate or 7-band EQ.
+    None when the clip has no settings for it (older timelines), so the fixed preset is used."""
+    if not isinstance(raw, dict):
+        return None
+
+    def n(key: str, lo: float, hi: float, default: float) -> float:
+        try:
+            v = float(raw.get(key, default))
+        except (TypeError, ValueError):
+            v = default
+        return min(hi, max(lo, v)) if v == v else default
+
+    if n("bypass", 0, 1, 0) >= 1:
+        return "anull"
+    if fx in ("compressor", "loud"):
+        knee, thr, ratio = n("knee", 0, 18, 9), n("threshold", -60, 0, -24), n("ratio", 1, 20, 4)
+        makeup = n("makeup", 0, 30, 0) + ((-thr * (1 - 1 / ratio)) / 2 if n("autoGain", 0, 1, 0) >= 1 else 0)
+        f = (f"acompressor=level_in={_db(n('inGain', -24, 24, 0)):.4f}:threshold={max(0.000976563, _db(thr)):.6f}"
+             f":ratio={ratio:.2f}:attack={n('attack', 0.1, 200, 20):.2f}"
+             f":release={n('release', 10, 2000, 250):.1f}:knee={min(8.0, max(1.0, _db(knee))):.4f}"
+             f":makeup={min(64.0, _db(makeup)):.4f}:mix={n('mix', 0, 100, 100) / 100:.3f}"
+             f":detection=rms:link=average")
+        out = n("outGain", -24, 24, 0)
+        if abs(out) >= 0.01:
+            f += f",volume={out:.2f}dB"
+        if n("limitOn", 0, 1, 0) >= 1:
+            f += f",alimiter=limit={max(0.0625, _db(n('limit', -24, 0, -1))):.5f}:attack=1:release=50:level=0"
+        return f
+    if fx == "limiter":
+        return (f"alimiter=level_in={_db(n('gain', 0, 24, 0)):.4f}:limit={max(0.0625, _db(n('ceiling', -24, 0, -1))):.5f}"
+                f":attack={n('attack', 0.5, 20, 5):.2f}:release={n('release', 1, 1000, 50):.1f}:level=0")
+    if fx == "noisegate":
+        return (f"agate=threshold={_db(n('threshold', -80, 0, -40)):.6f}:range={_db(n('range', -80, 0, -40)):.6f}"
+                f":ratio={n('ratio', 1.5, 20, 4):.2f}:attack={n('attack', 0.1, 100, 2):.2f}"
+                f":release={n('release', 10, 2000, 200):.1f}:detection=rms:link=average")
+    if fx in ("eq", "bass", "lessbass", "lesstreble", "brighter", "removehigh", "removelow", "muffled", "rumble"):
+        parts = []
+        if n("hpOn", 0, 1, 0) >= 1:
+            parts.append(f"highpass=f={n('hpF', 20, 20000, 80):.1f}:p=2")
+        if abs(n("lsG", -24, 24, 0)) >= 0.01:
+            parts.append(f"lowshelf=f={n('lsF', 20, 20000, 120):.1f}:t=s:w=1:g={n('lsG', -24, 24, 0):.2f}")
+        for b in ("b1", "b2", "b3"):
+            g = n(b + "G", -24, 24, 0)
+            if abs(g) >= 0.01:
+                parts.append(f"equalizer=f={n(b + 'F', 20, 20000, 1000):.1f}:t=q:w={n(b + 'Q', 0.1, 10, 1):.3f}:g={g:.2f}")
+        if abs(n("hsG", -24, 24, 0)) >= 0.01:
+            parts.append(f"highshelf=f={n('hsF', 20, 20000, 8000):.1f}:t=s:w=1:g={n('hsG', -24, 24, 0):.2f}")
+        if n("lpOn", 0, 1, 0) >= 1:
+            parts.append(f"lowpass=f={n('lpF', 20, 20000, 16000):.1f}:p=2")
+        out = n("out", -24, 24, 0)
+        if abs(out) >= 0.01:
+            parts.append(f"volume={out:.2f}dB")
+        return ",".join(parts) or "anull"
+    return None
 
 
 def _edit_list(it: dict, many: str, one: str, known: dict) -> list[str]:
@@ -575,8 +637,9 @@ def _render_edit(clips: list[tuple[bytes, dict]], w: int, h: int) -> bytes:
                        f"fontcolor=white:box=1:boxcolor=black@0.55:boxborderw={int(h * 0.012)}:"
                        f"x=(w-text_w)/2:y=h*0.78")
             af = f"aresample=44100,aformat=channel_layouts=stereo,atempo={speed:.3f},volume={vol:.2f}"
+            pro = it.get("audioParams") if isinstance(it.get("audioParams"), dict) else {}
             for fx in _edit_list(it, "audioFxs", "audioFx", EDIT_AUDIO):
-                af += "," + EDIT_AUDIO[fx]
+                af += "," + (_pro_audio(fx, pro.get(fx)) or EDIT_AUDIO[fx])
             fi = min(_edit_num(it, "fadeIn", 0, 3, 0), dur / 2)
             fo = min(_edit_num(it, "fadeOut", 0, 3, 0), dur / 2)
             if fi > 0:
