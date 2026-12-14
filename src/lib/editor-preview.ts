@@ -1,4 +1,6 @@
 import type { CSSProperties } from "react";
+import { type AudioParams, BYPASS, EQ_BANDS, PRO, compMakeup, paramsFor } from "@/lib/audio-params";
+import { loadDynamics } from "@/lib/dynamics-worklet";
 
 /**
  * Live preview of the editor's transitions and audio effects in the browser.
@@ -93,14 +95,14 @@ export const PITCH: Record<string, number> = {
   deep: 0.85, chipmunk: 1.25, helium: 1.5, monster: 0.7, alienvoice: 1.2, disguised: 0.9, transformer: 0.75,
 };
 
-type Build = (ctx: AudioContext, input: AudioNode, keep: (n: AudioNode | OscillatorNode) => void) => AudioNode;
+type Build = (ctx: BaseAudioContext, input: AudioNode, keep: (n: AudioNode | OscillatorNode) => void) => AudioNode;
 
-const filter = (ctx: AudioContext, type: BiquadFilterType, freq: number, gain = 0) => {
+const filter = (ctx: BaseAudioContext, type: BiquadFilterType, freq: number, gain = 0) => {
   const f = ctx.createBiquadFilter();
   f.type = type; f.frequency.value = freq; f.gain.value = gain;
   return f;
 };
-const gain = (ctx: AudioContext, g: number) => { const n = ctx.createGain(); n.gain.value = g; return n; };
+const gain = (ctx: BaseAudioContext, g: number) => { const n = ctx.createGain(); n.gain.value = g; return n; };
 const chain = (input: AudioNode, ...nodes: AudioNode[]) => nodes.reduce<AudioNode>((a, b) => { a.connect(b); return b; }, input);
 const taps = (list: [number, number][]): Build => (ctx, input, keep) => {
   const mix = gain(ctx, 1);
@@ -114,7 +116,7 @@ const taps = (list: [number, number][]): Build => (ctx, input, keep) => {
   return mix;
 };
 
-const shaper = (ctx: AudioContext, f: (x: number) => number) => {
+const shaper = (ctx: BaseAudioContext, f: (x: number) => number) => {
   const w = ctx.createWaveShaper(), n = 1024, curve = new Float32Array(n);
   for (let i = 0; i < n; i++) curve[i] = f((i / (n - 1)) * 2 - 1);
   w.curve = curve;
@@ -140,23 +142,6 @@ const BUILDERS: Record<string, Build> = {
   lowtech: (ctx, input) => chain(input, filter(ctx, "lowpass", 4000), shaper(ctx, steps(32))),
   stereodelay: taps([[0.25, 0.4], [0.3, 0.35]]),
   multitap: taps([[0.15, 0.4], [0.3, 0.3], [0.45, 0.2], [0.6, 0.1]]),
-  lessbass: (ctx, input) => chain(input, filter(ctx, "lowshelf", 200, -10)),
-  lesstreble: (ctx, input) => chain(input, filter(ctx, "highshelf", 3000, -10)),
-  brighter: (ctx, input) => chain(input, filter(ctx, "highshelf", 3000, 6)),
-  removehigh: (ctx, input) => chain(input, filter(ctx, "lowpass", 4000)),
-  removelow: (ctx, input) => chain(input, filter(ctx, "highpass", 150)),
-  muffled: (ctx, input) => chain(input, filter(ctx, "lowpass", 600)),
-  compressor: (ctx, input) => {
-    const c = ctx.createDynamicsCompressor();
-    c.threshold.value = -24; c.ratio.value = 4;
-    return chain(input, c, gain(ctx, 1.3));
-  },
-  limiter: (ctx, input) => {
-    const c = ctx.createDynamicsCompressor();
-    c.threshold.value = -6; c.ratio.value = 20; c.knee.value = 0;
-    return chain(input, c);
-  },
-  noisegate: (ctx, input) => chain(input, filter(ctx, "highpass", 60)),
   chorus: wobble(0.025, 0.004, 1.5, 0.6, 1),
   flanger: wobble(0.005, 0.004, 0.25, 0.7, 1, 0.5),
   vibrato: wobble(0.005, 0.002, 6, 1, 0),
@@ -181,7 +166,6 @@ const BUILDERS: Record<string, Build> = {
     [d, fb, lp, wet].forEach(keep);
     return mix;
   },
-  rumble: (ctx, input) => chain(input, filter(ctx, "highpass", 80)),
   humremove: (ctx, input) => chain(input, filter(ctx, "notch", 60), filter(ctx, "notch", 120)),
   deesser: (ctx, input) => { const f = filter(ctx, "peaking", 6500, -8); f.Q.value = 2; return chain(input, f); },
   alienvoice: wobble(0.005, 0.004, 0.5, 0.7, 1, 0.5),
@@ -201,13 +185,7 @@ const BUILDERS: Record<string, Build> = {
   },
   room: taps([[0.04, 0.35], [0.07, 0.25], [0.11, 0.15]]),
   hall: taps([[0.09, 0.4], [0.18, 0.3], [0.32, 0.2]]),
-  bass: (ctx, input) => chain(input, filter(ctx, "lowshelf", 150, 8)),
   clear: (ctx, input) => chain(input, filter(ctx, "highpass", 90), filter(ctx, "highshelf", 3000, 4), ctx.createDynamicsCompressor()),
-  loud: (ctx, input) => {
-    const c = ctx.createDynamicsCompressor();
-    c.threshold.value = -30; c.ratio.value = 6;
-    return chain(input, c, gain(ctx, 1.6));
-  },
   radio: (ctx, input) => chain(input, filter(ctx, "highpass", 300), filter(ctx, "lowpass", 3000), gain(ctx, 1.4)),
   phone: (ctx, input) => chain(input, filter(ctx, "highpass", 500), filter(ctx, "lowpass", 2400), gain(ctx, 1.5)),
   tremolo: (ctx, input, keep) => {
@@ -224,13 +202,132 @@ const BUILDERS: Record<string, Build> = {
   },
 };
 
-/** Routes a <video>'s sound through Web Audio so the editor plays the selected audio effect live. */
+/* ---------- Pro effects: real compressor, limiter, gate and channel EQ with live meters ---------- */
+
+type Unit = {
+  id: string;
+  input: AudioNode;
+  output: AudioNode;
+  update?: (p: AudioParams) => void;
+  stats?: { inPk: number; outPk: number; gr: number; at: number };
+};
+type Keep = (n: AudioNode | OscillatorNode) => void;
+
+/** Web Audio's lowpass/highpass Q is in dB: -3.01 dB is a Butterworth slope, like ffmpeg's default. */
+const BUTTERWORTH_DB = -3.0103;
+
+function setEq(nodes: BiquadFilterNode[], outGain: GainNode, p: AudioParams, sr: number, t: number) {
+  const off = p[BYPASS] >= 1;
+  const set = (a: AudioParam, v: number) => { a.setTargetAtTime(v, t, 0.015); };
+  EQ_BANDS.forEach((b, i) => {
+    const n = nodes[i];
+    if (b.type === "highpass") set(n.frequency, !off && p.hpOn >= 1 ? p.hpF : 1);
+    else if (b.type === "lowpass") set(n.frequency, !off && p.lpOn >= 1 ? Math.min(p.lpF, sr / 2 - 1) : sr / 2 - 1);
+    else {
+      set(n.frequency, Math.min(p[b.f], sr / 2 - 1));
+      set(n.gain, off ? 0 : p[b.g!]);
+      if ("q" in b && b.q) set(n.Q, p[b.q]);
+    }
+  });
+  set(outGain.gain, off ? 1 : Math.pow(10, (p.out ?? 0) / 20));
+}
+
+function makeEq(ctx: BaseAudioContext, input: AudioNode, keep: Keep, p: AudioParams): Unit["output"] & { update: (p: AudioParams) => void } {
+  const nodes = EQ_BANDS.map((b) => {
+    const n = ctx.createBiquadFilter();
+    n.type = b.type;
+    if (b.type === "highpass" || b.type === "lowpass") n.Q.value = BUTTERWORTH_DB;
+    keep(n);
+    return n;
+  });
+  const outGain = gain(ctx, 1);
+  chain(input, ...nodes, outGain);
+  // Knob turns glide for 15 ms so they don't click.
+  setEq(nodes, outGain, p, ctx.sampleRate, 0);
+  return Object.assign(outGain, { update: (q: AudioParams) => setEq(nodes, outGain, q, ctx.sampleRate, ctx.currentTime) });
+}
+
+/** The frequency response (dB) of the channel EQ at these frequencies, for drawing its curve. */
+let curveCtx: OfflineAudioContext | null = null;
+export function eqResponse(p: AudioParams, freqs: Float32Array<ArrayBuffer>, only?: string): Float32Array {
+  curveCtx ??= new OfflineAudioContext(1, 1, 48000);
+  const total = new Float32Array(freqs.length);
+  const mag = new Float32Array(freqs.length), ph = new Float32Array(freqs.length);
+  for (const b of EQ_BANDS) {
+    if (only && b.id !== only) continue;
+    if (b.type === "highpass" && !(p.hpOn >= 1)) continue;
+    if (b.type === "lowpass" && !(p.lpOn >= 1)) continue;
+    if (b.g && Math.abs(p[b.g]) < 0.01) continue;
+    const n = curveCtx.createBiquadFilter();
+    n.type = b.type;
+    n.frequency.value = p[b.f];
+    if (b.type === "highpass" || b.type === "lowpass") n.Q.value = BUTTERWORTH_DB;
+    if (b.g) n.gain.value = p[b.g];
+    if ("q" in b && b.q) n.Q.value = p[b.q];
+    n.getFrequencyResponse(freqs, mag, ph);
+    for (let i = 0; i < freqs.length; i++) total[i] += 20 * Math.log10(Math.max(1e-6, mag[i]));
+  }
+  if (!only) for (let i = 0; i < freqs.length; i++) total[i] += p.out ?? 0;
+  return total;
+}
+
+/** Builds one effect into the chain; pro effects get live settings and (for dynamics) a worklet. */
+function buildUnit(ctx: BaseAudioContext, prev: AudioNode, id: string, params: AudioParams | null, keep: Keep, worklet: boolean): Unit | null {
+  const input = gain(ctx, 1);
+  keep(input);
+  prev.connect(input);
+  const pro = PRO[id];
+  if (pro && params) {
+    if (pro.kind === "eq") {
+      const out = makeEq(ctx, input, keep, params);
+      return { id, input, output: out, update: out.update };
+    }
+    if (!worklet) return { id, input, output: input };
+    // The worklet gets the make-up gain it should really apply (Auto gain included).
+    const eff = (q: AudioParams) => (pro.kind === "comp" ? { ...q, makeup: compMakeup(q) } : q);
+    const node = new AudioWorkletNode(ctx, "vk-dynamics", {
+      numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
+      processorOptions: { mode: pro.kind, p: eff(params) },
+    });
+    keep(node);
+    input.connect(node);
+    const unit: Unit = { id, input, output: node, update: (q) => node.port.postMessage(eff(q)) };
+    node.port.onmessage = (e) => { unit.stats = { ...(e.data as { inPk: number; outPk: number; gr: number }), at: performance.now() }; };
+    return unit;
+  }
+  const build = BUILDERS[id];
+  if (!build) return { id, input, output: input };
+  const out = build(ctx, input, keep);
+  if (out !== input) keep(out);
+  return { id, input, output: out };
+}
+
+export type Meters = {
+  inPk: number; inRms: number; outPk: number; outRms: number; gr: number;
+  inWave: Float32Array; outWave: Float32Array; spectrum: Float32Array; spectrumIn: Float32Array; sampleRate: number;
+};
+const dbv = (v: number) => (v > 1e-9 ? 20 * Math.log10(v) : -120);
+function levels(buf: Float32Array) {
+  let pk = 0, sum = 0;
+  for (let i = 0; i < buf.length; i++) { const a = Math.abs(buf[i]); if (a > pk) pk = a; sum += buf[i] * buf[i]; }
+  return { pk: dbv(pk), rms: dbv(Math.sqrt(sum / Math.max(1, buf.length))) };
+}
+
+/** Routes a <video>'s sound through Web Audio so the editor plays the clip's audio effects live. */
 export class AudioPreview {
   private ctx?: AudioContext;
   private src?: MediaElementAudioSourceNode;
+  private pre?: GainNode;
   private out?: GainNode;
   private parts: (AudioNode | OscillatorNode)[] = [];
+  private units: Unit[] = [];
   private fx = "";
+  private ready = Promise.resolve(false);
+  private worklet = false;
+  private want: { list: string[]; params: Record<string, AudioParams | null> } = { list: [], params: {} };
+  private focused: string | null = null;
+  private taps?: { a: AnalyserNode; b: AnalyserNode; from?: Unit };
+  private bufs = { a: new Float32Array(2048) as Float32Array<ArrayBuffer>, b: new Float32Array(2048) as Float32Array<ArrayBuffer>, fa: new Float32Array(1024) as Float32Array<ArrayBuffer>, fb: new Float32Array(1024) as Float32Array<ArrayBuffer> };
 
   /** Needs the video to be same-origin or loaded with crossOrigin="anonymous". */
   attach(v: HTMLVideoElement) {
@@ -238,9 +335,17 @@ export class AudioPreview {
     try {
       this.ctx = new AudioContext();
       this.src = this.ctx.createMediaElementSource(v);
+      this.pre = this.ctx.createGain();
       this.out = this.ctx.createGain();
       this.out.connect(this.ctx.destination);
-      this.src.connect(this.out);
+      this.src.connect(this.pre);
+      this.pre.connect(this.out);
+      this.ready = loadDynamics(this.ctx).then((ok) => {
+        this.worklet = ok;
+        this.fx = "";
+        this.apply();
+        return ok;
+      });
       return true;
     } catch {
       this.ctx = undefined;
@@ -250,31 +355,148 @@ export class AudioPreview {
 
   get on() { return !!this.ctx; }
 
+  get focusedId() { return this.focused; }
+
   resume() { void this.ctx?.resume().catch(() => {}); }
 
-  /** Volume can go up to 200% here, like the export. */
-  volume(v: number) { if (this.out) this.out.gain.value = v; }
+  /** The clip's volume, before the effects (as the export applies it), up to 200%. */
+  volume(v: number) { if (this.pre) this.pre.gain.value = v; }
 
-  /** The clip's stacked audio effects, applied in order. */
-  set(list: string[]) {
-    const { ctx, src, out } = this;
-    const fx = list.join(",");
-    if (!ctx || !src || !out || fx === this.fx) return;
-    src.disconnect();
+  /** The audio fade handles' ramp, after the effects (as the export applies it). */
+  fade(r: number) { if (this.out) this.out.gain.value = r; }
+
+  /** The clip's stacked audio effects with their settings, applied in order. Knob turns don't rebuild. */
+  set(list: string[], params: Record<string, AudioParams | null> = {}) {
+    this.want = { list, params };
+    this.apply();
+  }
+
+  /** Which effect the meters watch (its input and output), or null for the whole chain. */
+  focus(id: string | null) {
+    if (id === this.focused && this.taps) return;
+    this.focused = id;
+    this.retap();
+  }
+
+  /** Live levels for the meters, read once per animation frame. */
+  meters(): Meters | null {
+    const t = this.taps;
+    if (!t || !this.ctx) return null;
+    const { a, b, fa, fb } = this.bufs;
+    t.a.getFloatTimeDomainData(a);
+    t.b.getFloatTimeDomainData(b);
+    t.a.getFloatFrequencyData(fa);
+    t.b.getFloatFrequencyData(fb);
+    const li = levels(a), lo = levels(b);
+    const st = t.from?.stats;
+    const gr = st && performance.now() - st.at < 250 ? st.gr : 0;
+    return { inPk: li.pk, inRms: li.rms, outPk: lo.pk, outRms: lo.rms, gr, inWave: a, outWave: b, spectrum: fb, spectrumIn: fa, sampleRate: this.ctx.sampleRate };
+  }
+
+  private apply() {
+    const { ctx, pre, out } = this;
+    if (!ctx || !pre || !out) return;
+    const { list, params } = this.want;
+    const key = list.join(",") + (this.worklet ? ":w" : "");
+    if (key === this.fx) {
+      for (const u of this.units) { const p = params[u.id]; if (p && u.update) u.update(p); }
+      return;
+    }
+    pre.disconnect();
     for (const n of this.parts) {
-      try { if (n instanceof OscillatorNode) n.stop(); n.disconnect(); } catch { /* already gone */ }
+      try {
+        if (n instanceof OscillatorNode) n.stop();
+        if (typeof AudioWorkletNode !== "undefined" && n instanceof AudioWorkletNode) n.port.postMessage("stop");
+        n.disconnect();
+      } catch { /* already gone */ }
     }
     this.parts = [];
-    this.fx = fx;
-    const keep = (n: AudioNode | OscillatorNode) => this.parts.push(n);
-    let end: AudioNode = src;
+    this.units = [];
+    this.taps = undefined;
+    this.fx = key;
+    const keep: Keep = (n) => this.parts.push(n);
+    let end: AudioNode = pre;
     for (const id of list) {
-      const build = BUILDERS[id];
-      if (!build) continue;
-      const next = build(ctx, end, keep);
-      if (next !== end) keep(next);
-      end = next;
+      const u = buildUnit(ctx, end, id, params[id] ?? paramsFor(id, null), keep, this.worklet);
+      if (!u) continue;
+      this.units.push(u);
+      end = u.output;
     }
     end.connect(out);
+    this.retap();
   }
+
+  private retap() {
+    const { ctx, pre, out } = this;
+    if (!ctx || !pre || !out) return;
+    if (this.taps) { try { this.taps.a.disconnect(); this.taps.b.disconnect(); } catch { /* gone */ } }
+    const a = ctx.createAnalyser(), b = ctx.createAnalyser();
+    a.fftSize = b.fftSize = 2048;
+    a.smoothingTimeConstant = b.smoothingTimeConstant = 0.75;
+    const u = this.units.find((x) => x.id === this.focused);
+    (u ? u.input : pre).connect(a);
+    (u ? u.output : this.units.at(-1)?.output ?? pre).connect(b);
+    this.taps = { a, b, from: u };
+  }
+}
+
+/* ---------- Offline render: the clip's waveform before and after the effects ---------- */
+
+const decoded = new Map<string, Promise<AudioBuffer | null>>();
+function decode(url: string) {
+  let p = decoded.get(url);
+  if (!p) {
+    p = (async () => {
+      try {
+        const buf = await (await fetch(url)).arrayBuffer();
+        return await new OfflineAudioContext(1, 1, 44100).decodeAudioData(buf);
+      } catch { return null; }
+    })();
+    decoded.set(url, p);
+  }
+  return p;
+}
+
+export type Rendered = { before: Float32Array; after: Float32Array; duration: number };
+
+/** Renders the trimmed clip through its effects (as the export will) and returns peak envelopes. */
+export async function renderClip(url: string, start: number, end: number, volume: number, list: string[],
+  params: Record<string, AudioParams | null>, points = 480): Promise<Rendered | null> {
+  const src = await decode(url);
+  if (!src) return null;
+  const s = Math.max(0, Math.min(start, src.duration)), e = Math.max(s + 0.05, Math.min(end, src.duration, s + 60));
+  const frames = Math.ceil((e - s) * src.sampleRate);
+  const ctx = new OfflineAudioContext(2, frames, src.sampleRate);
+  const worklet = await loadDynamics(ctx);
+  const node = ctx.createBufferSource();
+  node.buffer = src;
+  const pre = gain(ctx, volume);
+  node.connect(pre);
+  const tapIn = gain(ctx, 1);
+  pre.connect(tapIn);
+  let endNode: AudioNode = pre;
+  for (const id of list) {
+    const u = buildUnit(ctx, endNode, id, params[id] ?? paramsFor(id, null), () => {}, worklet);
+    if (u) endNode = u.output;
+  }
+  // Two passes in one render: left = before (dry), right = after (processed), mixed to mono each.
+  const merger = ctx.createChannelMerger(2);
+  const dry = gain(ctx, 1), wet = gain(ctx, 1);
+  dry.channelCount = 1; dry.channelCountMode = "explicit"; dry.channelInterpretation = "speakers";
+  wet.channelCount = 1; wet.channelCountMode = "explicit"; wet.channelInterpretation = "speakers";
+  tapIn.connect(dry); endNode.connect(wet);
+  dry.connect(merger, 0, 0); wet.connect(merger, 0, 1);
+  merger.connect(ctx.destination);
+  node.start(0, s, e - s);
+  const out = await ctx.startRendering();
+  const peaks = (ch: Float32Array) => {
+    const r = new Float32Array(points), step = ch.length / points;
+    for (let i = 0; i < points; i++) {
+      let m = 0;
+      for (let j = Math.floor(i * step), k = Math.floor((i + 1) * step); j < k; j++) { const a = Math.abs(ch[j]); if (a > m) m = a; }
+      r[i] = m;
+    }
+    return r;
+  };
+  return { before: peaks(out.getChannelData(0)), after: peaks(out.getChannelData(1)), duration: e - s };
 }

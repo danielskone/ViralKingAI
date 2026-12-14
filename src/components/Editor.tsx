@@ -7,6 +7,8 @@ import { Film, Play, Plus, Sparkle, Trash } from "@/components/icons";
 import { AUDIO_CATS, AUDIO_FX, EFFECTS, MAX_STACK, TRANSITIONS, TRANSITION_CATS, VIDEO_CATS, audioFor, fxFor, transitionFor } from "@/lib/editor-fx";
 import { type ClipMedia, useClipMedia } from "@/lib/editor-media";
 import { AudioPreview, PITCH, transitionLook } from "@/lib/editor-preview";
+import { type AudioParams, PRO, paramsFor } from "@/lib/audio-params";
+import AudioFxPanel from "@/components/AudioFxPanel";
 
 export type EditorAsset = { id: string; url: string; thumb?: string; name: string; group: string };
 type Clip = EditItem & { key: string; dur: number };
@@ -16,6 +18,7 @@ const DEFAULTS = {
   volume: 1, effect: "", zoom: 1, text: "", speed: 1, brightness: 0, contrast: 1, saturation: 1, flip: false,
   panX: 0, panY: 0, fadeIn: 0, fadeOut: 0, audioFx: "", transition: "", transitionDur: 0.6,
   effects: [] as string[], audioFxs: [] as string[], audioFadeIn: 0, audioFadeOut: 0,
+  audioParams: {} as Record<string, Record<string, number>>,
 };
 type Full = Required<EditItem> & { key: string; dur: number };
 /** Older timelines had one look and one audio effect per clip; now each clip has a stack of each. */
@@ -26,6 +29,9 @@ const norm = (c: Clip): Full => ({
 } as Full);
 const fxList = (c: Clip | null) => (c ? c.effects ?? (c.effect ? [c.effect] : []) : []);
 const audioList = (c: Clip | null) => (c ? c.audioFxs ?? (c.audioFx ? [c.audioFx] : []) : []);
+/** Each audio effect's live settings (pro effects only; the rest have none). */
+const audioParamsOf = (c: Clip | null) =>
+  Object.fromEntries(audioList(c).map((id) => [id, paramsFor(id, c?.audioParams?.[id] ?? null)])) as Record<string, AudioParams | null>;
 /** Seconds a clip takes on the timeline (speed changes it). */
 const len = (c: Clip) => (c.out - c.in) / (c.speed || 1);
 /** Live preview of the color board plus the clip's stacked effects (and one being skimmed). */
@@ -100,6 +106,9 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
   const video = useRef<HTMLVideoElement>(null);
   const nextVideo = useRef<HTMLVideoElement>(null);
   const audio = useRef<AudioPreview | null>(null);
+  const getAudio = useCallback(() => audio.current, []);
+  const [openFx, setOpenFx] = useState<string | null>(null); // the audio effect whose plugin window is open
+  const loopKey = useRef<string | null>(null); // while a plugin window is open, its clip plays on a loop
   const cors = useRef(true); // load clips with crossOrigin so Web Audio can hear them; off if the host refuses
   const loaded = useRef(false);
 
@@ -210,7 +219,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
     if (audio.current?.on) {
       v.volume = 1;
       audio.current.volume(c.volume);
-      audio.current.set(fx);
+      audio.current.set(fx, audioParamsOf(c));
     } else v.volume = Math.min(1, c.volume);
     const pitch = fx.reduce((n, id) => n * (PITCH[id] ?? 1), 1);
     v.preservesPitch = pitch === 1;
@@ -230,6 +239,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
       if (v && i >= 0) {
         const c = clips[i];
         if (v.currentTime >= c.out - 0.04 || v.ended) {
+          if (loopKey.current === c.key) { setTime(starts[i]); syncVideo(starts[i], true); raf = requestAnimationFrame(tick); return; }
           const next = starts[i] + len(c);
           if (i + 1 >= clips.length) { setPlaying(false); setTime(0); v.pause(); return; }
           setTime(next);
@@ -240,7 +250,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
           // Audio fade handles: ramp the clip's sound in and out.
           const ai = c.audioFadeIn ?? 0, ao = c.audioFadeOut ?? 0, L = len(c);
           const ramp = Math.min(ai > 0 ? Math.min(1, u / ai) : 1, ao > 0 ? Math.min(1, (L - u) / ao) : 1);
-          if (audio.current?.on) audio.current.volume(c.volume * ramp);
+          if (audio.current?.on) audio.current.fade(ramp);
           else v.volume = Math.max(0, Math.min(1, c.volume * ramp));
         }
       }
@@ -251,6 +261,12 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, clips]);
+
+  // Knob turns reach the sound at once, without restarting playback.
+  useEffect(() => {
+    const v = video.current, c = clips.find((x) => x.key === v?.dataset.key);
+    if (c && audio.current?.on) { audio.current.volume(c.volume); audio.current.set(audioList(c), audioParamsOf(c)); }
+  }, [clips]);
 
   const update = (key: string, patch: Partial<Clip>) => setClips((cs) => cs.map((c) => (c.key === key ? { ...c, ...patch } : c)));
 
@@ -269,6 +285,7 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
       } else if (d.kind === "audio") {
         const list = c.audioFxs.filter((x) => x !== d.id);
         out[i] = { ...c, audioFxs: [...list, d.id].slice(-MAX_STACK) };
+        if (PRO[d.id]) setOpenFx(d.id); // open its plugin window, like dropping a plugin on a channel
       } else {
         if (edge !== "end") {
           if (i === 0) out[i] = { ...out[i], fadeIn: Math.max(out[i].fadeIn ?? 0, 1) };
@@ -425,6 +442,21 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
   const every = [1, 2, 5, 10, 15, 30, 60].find((n) => n * pps >= 100) ?? 60; // label spacing like Final Cut's ruler
   const ticks = Array.from({ length: Math.ceil(width / pps / every) + 1 }, (_, i) => i * every);
 
+  // The open plugin window: the selected clip's pro audio effect.
+  const panel = (() => {
+    if (!selected || !openFx || !audioList(selected).includes(openFx) || !PRO[openFx]) return null;
+    const i = clips.indexOf(selected), u = (view - starts[i]) / len(selected);
+    return { id: openFx, clip: selected, params: paramsFor(openFx, selected.audioParams?.[openFx] ?? null)!, playhead: u >= 0 && u <= 1 ? u : null };
+  })();
+  loopKey.current = panel ? panel.clip.key : null;
+  const setAudioParams = (key: string, id: string, patch: AudioParams | null) => setClips((cs) => cs.map((c) => {
+    if (c.key !== key) return c;
+    const all = { ...(c.audioParams ?? {}) };
+    if (patch) all[id] = { ...paramsFor(id, all[id] ?? null), ...patch };
+    else delete all[id];
+    return { ...c, audioParams: all };
+  }));
+
   return (
     <div className="fcp flex min-h-[calc(100vh-2rem)] flex-col gap-1.5 bg-[#141415] p-1.5 text-[#d8d8dc] lg:p-2">
       <style>{FCP_CSS}</style>
@@ -518,8 +550,9 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
                 items={f.effects.map((id) => ({ id, label: fxFor(id)?.label ?? id }))}
                 onRemove={(id) => update(selected.key, { effects: f.effects.filter((x) => x !== id), effect: "" })} />
               <Stack title="Audio effects" empty="Tap an effect in the AUDIO list to add it."
-                items={f.audioFxs.map((id) => ({ id, label: audioFor(id)?.label ?? id }))}
-                onRemove={(id) => update(selected.key, { audioFxs: f.audioFxs.filter((x) => x !== id), audioFx: "" })} />
+                items={f.audioFxs.map((id) => ({ id, label: audioFor(id)?.label ?? id, open: !!PRO[id], off: f.audioParams?.[id]?.bypass === 1 }))}
+                onOpen={(id) => setOpenFx(id)}
+                onRemove={(id) => { update(selected.key, { audioFxs: f.audioFxs.filter((x) => x !== id), audioFx: "" }); if (openFx === id) setOpenFx(null); }} />
               {(f.transition && si < clips.length - 1) || (prev && norm(prev).transition) ? (
                 <div className="space-y-2 border-t border-border pt-3 text-xs">
                   <h3 className="font-semibold">Transitions</h3>
@@ -767,6 +800,22 @@ export default function Editor({ projectId, title, aspect, assets }: { projectId
           </div>
         </section>
       </div>
+      {panel && (
+        <AudioFxPanel key={`${panel.clip.key}:${panel.id}`} fxId={panel.id} label={audioFor(panel.id)?.label ?? panel.id}
+          clipName={byId.get(panel.clip.assetId)?.name ?? "Clip"} params={panel.params}
+          onChange={(patch) => setAudioParams(panel.clip.key, panel.id, patch)}
+          onReset={() => setAudioParams(panel.clip.key, panel.id, null)}
+          onClose={() => setOpenFx(null)} preview={getAudio} playing={playing}
+          onPlay={() => {
+            if (playing) { setPlaying(false); return; }
+            const i = clips.indexOf(panel.clip), s0 = starts[i];
+            if (time < s0 || time >= s0 + len(panel.clip) - 0.05) setTime(s0);
+            setPlaying(true);
+          }}
+          clip={{ url: byId.get(panel.clip.assetId)?.url ?? "", start: panel.clip.in, end: panel.clip.out, volume: panel.clip.volume,
+            list: audioList(panel.clip), params: audioParamsOf(panel.clip) }}
+          playhead={panel.playhead} />
+      )}
     </div>
   );
 }
@@ -848,14 +897,22 @@ function Wave({ c, m, w, pps }: { c: Clip; m?: ClipMedia; w: number; pps: number
   );
 }
 
-function Stack({ title, empty, items, onRemove }: { title: string; empty: string; items: { id: string; label: string }[]; onRemove: (id: string) => void }) {
+function Stack({ title, empty, items, onRemove, onOpen }: {
+  title: string; empty: string; items: { id: string; label: string; open?: boolean; off?: boolean }[];
+  onRemove: (id: string) => void; onOpen?: (id: string) => void;
+}) {
   return (
     <div className="space-y-1.5 border-t border-border pt-3 text-xs first:border-0 first:pt-0">
       <h3 className="font-semibold">{title}</h3>
       {!items.length && <p className="text-muted">{empty}</p>}
       {items.map((x) => (
-        <div key={x.id} className="flex items-center justify-between rounded-md bg-white/5 px-2 py-1">
-          <span>{x.label}</span>
+        <div key={x.id} className="flex items-center justify-between gap-1 rounded-md bg-white/5 px-2 py-1">
+          {x.open && onOpen ? (
+            <button type="button" onClick={() => onOpen(x.id)} title={`Open ${x.label}: knobs, meters and curve`}
+              className={"flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-gold " + (x.off ? "text-muted line-through" : "")}>
+              <span className="rounded bg-gold/20 px-1 text-[10px] text-gold">🎛</span><span className="truncate">{x.label}</span>
+            </button>
+          ) : <span>{x.label}</span>}
           <button type="button" onClick={() => onRemove(x.id)} className="text-muted hover:text-danger" title={`Remove ${x.label}`}>✕</button>
         </div>
       ))}

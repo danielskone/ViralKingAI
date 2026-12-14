@@ -1,5 +1,6 @@
 "use server";
 
+import { paramsFor } from "@/lib/audio-params";
 import { captionFrom } from "@/lib/ugc-scripts";
 import { renderOptionsFrom } from "@/lib/render-options";
 import { redirect } from "next/navigation";
@@ -390,6 +391,8 @@ export type EditItem = {
   transition?: string; transitionDur?: number;
   /** Stacked effects and audio effects (newer timelines); `effect`/`audioFx` are the older single ones. */
   effects?: string[]; audioFxs?: string[];
+  /** Settings of the pro audio effects (compressor, limiter, gate, EQ), by effect id. */
+  audioParams?: Record<string, Record<string, number>>;
 };
 
 /** The editor's Export button: the worker trims, styles and joins the timeline into a new "Edited video". */
@@ -435,6 +438,9 @@ export async function exportEdit(projectId: string, items: EditItem[]): Promise<
     transitionDur: num(i.transitionDur, 0.2, 2, 0.6),
     effects: idList(i.effects ?? (i.effect ? [i.effect] : [])),
     audioFxs: idList(i.audioFxs ?? (i.audioFx ? [i.audioFx] : [])),
+    // Every pro effect on the clip gets its full, in-range settings (defaults where never touched).
+    audioParams: Object.fromEntries(idList(i.audioFxs ?? (i.audioFx ? [i.audioFx] : []))
+      .map((id) => [id, paramsFor(id, i.audioParams?.[id] ?? null)]).filter(([, v]) => v)),
   }));
   const submit = process.env.WORKER_SUBMIT_URL;
   const secret = process.env.WORKER_SHARED_SECRET;
