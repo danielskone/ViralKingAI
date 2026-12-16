@@ -2295,17 +2295,12 @@ MOTION_PRESETS = {
     "pointdown": _MP + "She smiles at the camera and points down with both index fingers twice, nodding, like saying the link is below.",
     "talking": _MP + "She talks to the camera with lively hand gestures, open palms, counting on her fingers, nodding along.",
     "thumbsup": _MP + "She nods with a confident smile and gives a big thumbs up with both hands toward the camera.",
-    "mirrorwalk": ("A young woman holds a phone up to film herself in a tall mirror in a bright living room, whole body "
-                   "in view, and walks slowly toward the mirror, glancing down at her outfit, then back at the phone."),
-    "outfitspin": ("A young woman in a dress stands in a bright bedroom, whole body in view of a fixed phone camera, "
-                   "and does one slow full turn to show her outfit, then poses with a hand on her hip."),
+    "mirrorwalk": _MP + "She walks slowly toward the camera like walking up to a mirror, glancing down at her outfit, then back up.",
+    "outfitspin": _MP + "She does one slow full turn to show her outfit, then poses with a hand on her hip.",
     "hairflip": _MP + "She runs a hand through her long hair, flips it over one shoulder and gives a confident look.",
-    "poses": ("A young woman in a stylish outfit stands in a bright studio, whole body in view of a fixed camera, and "
-              "strikes three model poses: hand on hip, a side angle look, then both hands in her hair."),
-    "groove": ("A young woman stands in a bright living room, whole body in view of a phone on a tripod, and does a "
-               "simple happy groove: bouncing to the beat, rolling her shoulders, stepping side to side."),
-    "armwave": ("A young woman stands in a bright living room, whole body in view of a phone on a tripod, and dances "
-                "with smooth arm waves over her head and a little hip sway, smiling."),
+    "poses": _MP + "She strikes three model poses: hand on hip, a side angle look, then both hands in her hair.",
+    "groove": _MP + "She does a simple happy groove: bouncing to the beat, rolling her shoulders, stepping side to side.",
+    "armwave": _MP + "She dances with smooth arm waves over her head and a little hip sway, smiling.",
     "bounce": _MP + "She bounces happily to music, claps her hands twice, and does a small twirl.",
 }
 
@@ -2512,24 +2507,39 @@ def make_motion(job_id: str):
 
 @app.function(image=gpu_image, secrets=secrets, timeout=7200)
 def motion_presets(only: str = "") -> list[str]:
-    """Render each ready-made motion once into the public motion-presets bucket (skips ones that exist)."""
+    """Render each ready-made motion once into the public motion-presets bucket (skips ones that exist).
+    The first ("excited") is made from text with Wan; the rest start from its first frame and are made
+    by the fast LTX model (~80 s each), so the whole library shows the same person and room."""
+    import subprocess
+    import tempfile
     import urllib.request
 
     sb = _sb()
     base = os.environ["SUPABASE_URL"].rstrip("/")
-    done = []
-    for pid, prompt in MOTION_PRESETS.items():
-        if only and pid not in only.split(","):
-            continue
+    w, h = SIZES["9:16"]
+
+    def exists(pid):
         try:
             urllib.request.urlopen(f"{base}/storage/v1/object/public/motion-presets/{pid}.mp4", timeout=20).read(1)
-            done.append(f"{pid}: exists")
-            continue
+            return True
         except Exception:
-            pass
+            return False
+
+    if not exists("excited"):
+        clip = VideoGenerator().animate.remote(MOTION_PRESETS["excited"], w, h, None, time.time())
+        sb.storage.from_("motion-presets").upload("excited.mp4", clip, {"content-type": "video/mp4", "upsert": "true"})
+    first = sb.storage.from_("motion-presets").download("excited.mp4")
+    with tempfile.TemporaryDirectory() as d:
+        open(f"{d}/e.mp4", "wb").write(first)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", f"{d}/e.mp4", "-frames:v", "1", f"{d}/f.png"], check=True)
+        start = open(f"{d}/f.png", "rb").read()
+    done = []
+    for pid, prompt in MOTION_PRESETS.items():
+        if (only and pid not in only.split(",")) or exists(pid):
+            continue
         t = time.time()
         try:
-            clip = VideoGenerator().animate.remote(prompt, *SIZES["9:16"], None, time.time())
+            clip = _strip_audio(VoiceVideo().render.remote(_silent_prompt(prompt), w, h, start))
             sb.storage.from_("motion-presets").upload(f"{pid}.mp4", clip, {"content-type": "video/mp4", "upsert": "true"})
             done.append(f"{pid}: {time.time() - t:.0f}s, {len(clip) // 1024} KB")
         except Exception as e:  # noqa: BLE001
