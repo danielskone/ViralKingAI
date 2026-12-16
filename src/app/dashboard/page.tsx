@@ -20,6 +20,9 @@ export default async function Dashboard() {
     supabase.from("projects").select("id, title, aspect_ratio, status, updated_at").order("updated_at", { ascending: false }).limit(24),
     supabase.from("assets").select("project_id, kind, storage_path, thumb_path, mime_type, created_at").in("kind", ["generated_clip", "image"]).not("project_id", "is", null).order("created_at", { ascending: false }),
   ]);
+  // Motion library for Motion control: the videos uploaded to the library.
+  const { data: motionRows } = await supabase.from("assets").select("id, kind, storage_path, thumb_path, file_name, mime_type")
+    .eq("kind", "video").is("project_id", null).order("created_at", { ascending: false }).limit(40);
 
   // Cover for each project: newest generated clip, else first photo.
   const covers = new Map<string, { storage_path: string; thumb_path: string | null; kind: string; mime_type: string | null }>();
@@ -27,9 +30,10 @@ export default async function Dashboard() {
     const cur = covers.get(m.project_id!);
     if (!cur || (cur.kind !== "generated_clip" && m.kind === "generated_clip")) covers.set(m.project_id!, m);
   }
-  const [lib, coverList] = await Promise.all([
+  const [lib, coverList, motions] = await Promise.all([
     withUrls(supabase, library ?? []),
     withUrls(supabase, [...covers.entries()].map(([pid, c]) => ({ ...c, pid }))),
+    withUrls(supabase, motionRows ?? []),
   ]);
   const coverBy = new Map(coverList.map((c) => [c.pid, c]));
 
@@ -53,6 +57,7 @@ export default async function Dashboard() {
               userId={user!.id}
               products={lib.filter((i) => i.kind === "product")}
               avatars={lib.filter((i) => i.kind === "avatar")}
+              motions={motions}
               projects={(projects ?? []).slice(0, 12).map((p) => {
                 const c = coverBy.get(p.id); // a still image only: a clip with no thumbnail would be a whole video
                 return { id: p.id, title: p.title, thumb: c && (c.thumb_path || !isVideo(c.kind, c.mime_type)) ? c.thumb : undefined };
