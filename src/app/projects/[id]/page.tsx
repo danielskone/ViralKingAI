@@ -57,7 +57,7 @@ export default async function ProjectPage({
   const motionJob = run.find((j) => j.job_type === "motion" && (j.status === "queued" || j.status === "running"));
   const motionStage = (motionJob?.output as { stage?: string } | null)?.stage;
   const stage = motionJob
-    ? `Motion control: ${motionStage ?? "starting the GPU"}… (about 5 to 10 minutes)`
+    ? `Motion control: ${motionStage ?? "starting the GPU"}… (about 6 minutes for 5 seconds)`
     : !sceneJobs.length
     ? "Writing your script…"
     : scenesDone < sceneJobs.length

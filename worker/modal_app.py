@@ -2395,9 +2395,12 @@ class MotionVideo:
             print(f"motion: {len(poses)} frames at {w}x{h}, {MOTION_STEPS} steps", flush=True)
             segs = max(1, -(-(len(poses) - 1) // 76))
 
+            done = [0]  # the pipeline restarts its step count for each ~2.5 s segment
+
             def step(pipe, i, t, kw):
-                if sb and i % 5 == 0:
-                    _stage(sb, job_id, f"animating ({i}/{MOTION_STEPS * segs})", t0)
+                done[0] += 1
+                if sb and done[0] % 5 == 0:
+                    _stage(sb, job_id, f"animating ({round(100 * done[0] / (MOTION_STEPS * segs))}%)", t0)
                 return kw
 
             frames = self.pipe(

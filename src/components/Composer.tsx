@@ -19,7 +19,7 @@ const MODES: { value: Mode; label: string; hint: string }[] = [
   { value: "motion", label: "Motion control", hint: "Your character copies the moves of a video" },
 ];
 const MOTION_QUALITY = [
-  { value: "fast", label: "Fast · 480p", hint: "About 5 to 8 minutes, saved at 1080p" },
+  { value: "fast", label: "Fast · 480p", hint: "About 6 minutes for 5 seconds, saved at 1080p" },
   { value: "hd", label: "HD · 720p", hint: "Sharper, about twice as long and twice the cost" },
 ];
 const MATCH = [
@@ -170,7 +170,7 @@ function MotionComposer({ avatars, motions, userId, onMode }: { avatars: Item[];
         </button>
       </div>
       <p className="mt-3 border-t border-border pt-3 text-xs text-muted">
-        Your character copies the body, hand and face moves of the motion video. Clips up to 10 seconds, about 5 to 8 minutes each.
+        Your character copies the body, hand and face moves of the motion video. Clips up to 10 seconds. A 5 second clip takes about 6 minutes.
       </p>
     </form>
   );
