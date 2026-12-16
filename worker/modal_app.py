@@ -2274,7 +2274,7 @@ MOTION_MAX_SECONDS = 10
 MOTION_AREA = {"fast": 832 * 480, "hd": 1280 * 720}
 motion_image = (
     edit_image.apt_install("git", "libgl1", "libglib2.0-0")
-    .pip_install("opencv-python-headless", "onnxruntime-gpu==1.22.0", "decord==0.6.0", "matplotlib", "loguru")
+    .pip_install("opencv-python-headless", "onnxruntime-gpu==1.22.0", "decord==0.6.0", "matplotlib", "loguru", "ftfy")
     .run_commands(f"git clone https://github.com/Wan-Video/Wan2.2 {WAN_DIR} && cd {WAN_DIR} && git checkout {WAN_COMMIT}")
 )
 

@@ -15,5 +15,4 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r worker/requirements.txt
-      - run: modal run worker/modal_app.py::make_motion_presets
-      - run: modal run worker/modal_app.py::motion_job --job-id 0cfb1b89-52fd-44bc-9895-b8e5b71a397e
+      - run: modal run worker/modal_app.py::motion_job --job-id 6023a109-8c4d-4798-b89d-b71d3dc87cd3
