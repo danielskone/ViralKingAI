@@ -5,7 +5,7 @@ on:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 150
     env:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
@@ -15,4 +15,5 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r worker/requirements.txt
-      - run: modal run worker/modal_app.py::render_edit --job-id 33753760-290b-4324-a584-528bf8276a65
+      - run: modal run worker/modal_app.py::make_motion_presets
+      - run: modal run worker/modal_app.py::motion_job --job-id 0cfb1b89-52fd-44bc-9895-b8e5b71a397e
