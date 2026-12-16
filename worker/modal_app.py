@@ -2259,6 +2259,297 @@ def talk_smoke():
     print(Talker().selftest.remote())
 
 
+# --------------------------------------------------------------------------- motion control
+# Like Kling's Motion Control: a character photo copies the moves (body, hands and face) of a motion
+# video. Wan2.2-Animate-14B (Alibaba, Apache 2.0) runs on our own GPU. Its preprocessing (person
+# detector + whole-body pose, from the official Wan2.2 repo) turns the motion video into a pose video
+# and a face video; the model then animates the photo to follow them.
+WAN_ANIMATE_ID = "Wan-AI/Wan2.2-Animate-14B-Diffusers"
+WAN_ANIMATE_PRE = "Wan-AI/Wan2.2-Animate-14B"  # holds process_checkpoint/{det,pose2d}
+WAN_DIR = "/opt/Wan2.2"
+WAN_COMMIT = "1ea34ff48f87168174e12956e200b1d908b1c5ff"
+MOTION_STEPS = int(os.environ.get("MOTION_STEPS", "20"))
+MOTION_FPS = 30  # the rate Wan-Animate was trained on
+MOTION_MAX_SECONDS = 10
+MOTION_AREA = {"fast": 832 * 480, "hd": 1280 * 720}
+motion_image = (
+    edit_image.apt_install("git", "libgl1", "libglib2.0-0")
+    .pip_install("opencv-python-headless", "onnxruntime-gpu==1.22.0", "decord==0.6.0", "matplotlib", "loguru")
+    .run_commands(f"git clone https://github.com/Wan-Video/Wan2.2 {WAN_DIR} && cd {WAN_DIR} && git checkout {WAN_COMMIT}")
+)
+
+
+# Ready-made motions (ids match src/lib/motion-presets.ts). One person, whole body and face in view,
+# fixed phone camera, so the pose and face trackers can read every move.
+_MP = ("A young woman in a fitted top and jeans stands in a bright, tidy apartment living room, filmed "
+       "head to knees by a phone on a tripod at chest height, facing the camera. ")
+MOTION_PRESETS = {
+    "excited": _MP + "She gasps with joy, presses both hands to her cheeks, bounces on her toes and grins big.",
+    "shocked": _MP + "She freezes, eyes go wide, covers her mouth with one hand in shock, then slowly lowers it.",
+    "laughing": _MP + "She bursts out laughing, leans back, then bends forward with a hand on her stomach.",
+    "love": _MP + "She smiles softly, puts both hands over her heart and sways side to side, dreamy and happy.",
+    "thinking": _MP + "She taps her chin with one finger, looks up and to the side thinking, then nods slowly.",
+    "convinced": _MP + "She raises one eyebrow and crosses her arms, skeptical, then her face lights up and she points at the camera.",
+    "sadhappy": _MP + "She frowns and drops her shoulders, sad, then breaks into a wide smile and lifts her arms.",
+    "holdup": _MP + "She raises her right hand beside her face as if holding a small bottle, smiles and points at it with her left hand.",
+    "pointdown": _MP + "She smiles at the camera and points down with both index fingers twice, nodding, like saying the link is below.",
+    "talking": _MP + "She talks to the camera with lively hand gestures, open palms, counting on her fingers, nodding along.",
+    "thumbsup": _MP + "She nods with a confident smile and gives a big thumbs up with both hands toward the camera.",
+    "mirrorwalk": ("A young woman holds a phone up to film herself in a tall mirror in a bright living room, whole body "
+                   "in view, and walks slowly toward the mirror, glancing down at her outfit, then back at the phone."),
+    "outfitspin": ("A young woman in a dress stands in a bright bedroom, whole body in view of a fixed phone camera, "
+                   "and does one slow full turn to show her outfit, then poses with a hand on her hip."),
+    "hairflip": _MP + "She runs a hand through her long hair, flips it over one shoulder and gives a confident look.",
+    "poses": ("A young woman in a stylish outfit stands in a bright studio, whole body in view of a fixed camera, and "
+              "strikes three model poses: hand on hip, a side angle look, then both hands in her hair."),
+    "groove": ("A young woman stands in a bright living room, whole body in view of a phone on a tripod, and does a "
+               "simple happy groove: bouncing to the beat, rolling her shoulders, stepping side to side."),
+    "armwave": ("A young woman stands in a bright living room, whole body in view of a phone on a tripod, and dances "
+                "with smooth arm waves over her head and a little hip sway, smiling."),
+    "bounce": _MP + "She bounces happily to music, claps her hands twice, and does a small twirl.",
+}
+
+
+def _probe(path: str) -> dict:
+    import json as _json
+    import subprocess
+
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height:format=duration",
+                          "-of", "json", path], capture_output=True, text=True).stdout
+    info = _json.loads(out or "{}")
+    v = next((x for x in info.get("streams", []) if x.get("codec_type") == "video"), {})
+    return {"w": int(v.get("width") or 0), "h": int(v.get("height") or 0),
+            "dur": float((info.get("format") or {}).get("duration") or 0),
+            "audio": any(x.get("codec_type") == "audio" for x in info.get("streams", []))}
+
+
+@app.cls(gpu=["H100", "A100-80GB"], image=motion_image, volumes={MODELS_DIR: models}, secrets=secrets,
+         timeout=VIDEO_TIMEOUT, scaledown_window=10, memory=65536)
+class MotionVideo:
+    @modal.enter()
+    def load(self):
+        import sys
+
+        import torch
+        from diffusers import WanAnimatePipeline
+        from huggingface_hub import snapshot_download
+
+        sys.path.insert(0, f"{WAN_DIR}/wan/modules/animate/preprocess")
+        pre = snapshot_download(WAN_ANIMATE_PRE, allow_patterns=["process_checkpoint/det/*", "process_checkpoint/pose2d/*"])
+        import onnxruntime
+
+        try:
+            onnxruntime.preload_dlls()  # use the CUDA/cuDNN libraries that came with torch
+        except Exception as e:  # noqa: BLE001
+            print(f"onnxruntime preload: {e!r}", flush=True)
+        from pose2d import Pose2d
+
+        self.pose2d = Pose2d(checkpoint=f"{pre}/process_checkpoint/pose2d/vitpose_h_wholebody.onnx",
+                             detector_checkpoint=f"{pre}/process_checkpoint/det/yolov10m.onnx")
+        self.pipe = WanAnimatePipeline.from_pretrained(WAN_ANIMATE_ID, torch_dtype=torch.bfloat16)
+        self.pipe.to("cuda")
+        models.commit()
+
+    def _prepare(self, video_path: str, photo, area: int, match: str):
+        """Motion video -> (pose frames, face frames, character photo, w, h), the official way (no retarget)."""
+        import cv2
+        import numpy as np
+        from decord import VideoReader
+        from PIL import Image
+        from human_visualization import draw_aapose_by_meta_new
+        from pose2d_utils import AAPoseMeta
+        from utils import get_face_bboxes, get_frame_indices, padding_resize, resize_by_area
+
+        vr = VideoReader(video_path)
+        fps = vr.get_avg_fps() or MOTION_FPS
+        n = min(len(vr), int(MOTION_MAX_SECONDS * fps))
+        idxs = get_frame_indices(n, fps, max(1, int(n / fps * MOTION_FPS)), MOTION_FPS)
+        idxs = [min(i, len(vr) - 1) for i in idxs]
+        frames = vr.get_batch(idxs).asnumpy()
+        ref = resize_by_area(np.array(photo.convert("RGB")), area, divisor=16)
+        if match == "video":  # the clip takes the motion video's shape; the photo is fitted into it
+            vid = resize_by_area(frames[0], area, divisor=16)
+            h, w = vid.shape[:2]
+            ref = padding_resize(ref, h, w)
+        h, w = ref.shape[:2]
+        metas = self.pose2d(frames)
+        faces, poses = [], []
+        for i, meta in enumerate(metas):
+            x1, x2, y1, y2 = get_face_bboxes(meta["keypoints_face"][:, :2], scale=1.3, image_shape=frames[0].shape[:2])
+            faces.append(Image.fromarray(cv2.resize(frames[i][y1:y2, x1:x2], (512, 512))))
+            canvas = draw_aapose_by_meta_new(np.zeros_like(frames[0]), AAPoseMeta.from_humanapi_meta(meta))
+            poses.append(Image.fromarray(padding_resize(canvas, h, w)))
+        return poses, faces, Image.fromarray(ref), w, h
+
+    @modal.method()
+    def animate(self, video: bytes, photo_bytes: bytes, prompt: str, quality: str, match: str,
+                job_id: str = "", t0: float = 0.0) -> bytes:
+        import io
+        import tempfile
+
+        from diffusers.utils import export_to_video
+        from PIL import Image
+
+        sb = _sb() if job_id else None
+        with tempfile.TemporaryDirectory() as d:
+            open(f"{d}/motion.mp4", "wb").write(video)
+            if sb:
+                _stage(sb, job_id, "reading the moves", t0)
+            poses, faces, ref, w, h = self._prepare(f"{d}/motion.mp4", Image.open(io.BytesIO(photo_bytes)),
+                                                    MOTION_AREA.get(quality, MOTION_AREA["fast"]), match)
+            print(f"motion: {len(poses)} frames at {w}x{h}, {MOTION_STEPS} steps", flush=True)
+            segs = max(1, -(-(len(poses) - 1) // 76))
+
+            def step(pipe, i, t, kw):
+                if sb and i % 5 == 0:
+                    _stage(sb, job_id, f"animating ({i}/{MOTION_STEPS * segs})", t0)
+                return kw
+
+            frames = self.pipe(
+                image=ref, pose_video=poses, face_video=faces,
+                prompt=prompt or "A person moving naturally, realistic, sharp, natural light.",
+                negative_prompt="blurry, distorted face, extra fingers, deformed hands, low quality, watermark, text",
+                height=h, width=w, segment_frame_length=77, num_inference_steps=MOTION_STEPS,
+                mode="animate", guidance_scale=1.0, callback_on_step_end=step,
+            ).frames[0]
+            export_to_video(frames, f"{d}/out.mp4", fps=MOTION_FPS)
+            return open(f"{d}/out.mp4", "rb").read()
+
+
+RECREATE_PROMPT = (
+    "Regenerate and recreate Image 1 with the person from Image 2. Not a face swap: the person's face and body "
+    "are accurately and realistically integrated into the scene with consistent lighting, realistic shadows, "
+    "colors, skin tone and seamless scene integration. Face: match the person in Image 2 1:1, including bone "
+    "structure, eyes, nose, lips, skin tone, makeup, freckles, hair color and hair style. Outfit: the clothes "
+    "the person wears in Image 2, replicated 1:1 in fit, color, design and material. Background: Image 1, "
+    "altered only if needed to fit the person in. Pose and position: the same pose as Image 1. Camera angle, "
+    "perspective and framing: the same as Image 1. No background blur, no text overlay, candid, shot on an "
+    "iPhone 15 Pro Max, realistic consistent lighting, ultra realistic."
+)
+
+
+def _first_frame(video: bytes, d: str, long_side: int = 1024) -> tuple[bytes, int, int]:
+    """The motion video's first frame as PNG, sized for the photo model (long side ~1024, multiples of 16)."""
+    import subprocess
+
+    open(f"{d}/m.mp4", "wb").write(video)
+    info = _probe(f"{d}/m.mp4")
+    k = long_side / max(info["w"], info["h"], 1)
+    w, h = max(16, int(info["w"] * k) // 16 * 16), max(16, int(info["h"] * k) // 16 * 16)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", f"{d}/m.mp4", "-frames:v", "1",
+                    "-vf", f"scale={w}:{h}:flags=lanczos", f"{d}/f.png"], check=True)
+    return open(f"{d}/f.png", "rb").read(), w, h
+
+
+def _finish_motion(clip: bytes, motion: bytes, audio: bool, d: str) -> bytes:
+    """1080p (lanczos + light sharpen) and, if asked, the motion video's own sound."""
+    import subprocess
+
+    open(f"{d}/clip.mp4", "wb").write(clip)
+    open(f"{d}/motion.mp4", "wb").write(motion)
+    info = _probe(f"{d}/clip.mp4")
+    short = min(info["w"], info["h"]) or 1080
+    k = 1080 / short
+    w, h = int(info["w"] * k) // 2 * 2, int(info["h"] * k) // 2 * 2
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", f"{d}/clip.mp4"]
+    keep = audio and _probe(f"{d}/motion.mp4")["audio"]
+    if keep:
+        cmd += ["-i", f"{d}/motion.mp4", "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "160k", "-shortest"]
+    cmd += ["-vf", f"scale={w}:{h}:flags=lanczos,unsharp=5:5:0.6", "-c:v", "libx264", "-preset", "medium",
+            "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", f"{d}/final.mp4"]
+    subprocess.run(cmd, check=True)
+    return open(f"{d}/final.mp4", "rb").read()
+
+
+@app.function(image=gpu_image, secrets=secrets, cpu=2, memory=4096, timeout=VIDEO_TIMEOUT)
+def make_motion(job_id: str):
+    """Motion control job: input {motion_path, photo_path, prompt, quality, match, audio}."""
+    import tempfile
+
+    sb = _sb()
+    job = sb.table("generation_jobs").select("*").eq("id", job_id).single().execute().data
+    inp = job.get("input") or {}
+    t0 = time.time()
+    project_id = job["project_id"]
+    try:
+        sb.table("generation_jobs").update({"status": "running"}).eq("id", job_id).execute()
+        project = sb.table("projects").select("*").eq("id", project_id).single().execute().data
+        mp = inp["motion_path"]
+        motion = (sb.storage.from_("motion-presets").download(mp.split(":", 1)[1] + ".mp4")
+                  if mp.startswith("preset:") else sb.storage.from_("media").download(mp))
+        photo = sb.storage.from_("media").download(inp["photo_path"])
+        match = inp.get("match") or "video"
+        if inp.get("recreate"):
+            # Like the Kling workflow: first put the character into the motion video's first frame
+            # (same pose, framing and background), so the moves line up with the photo.
+            try:
+                with tempfile.TemporaryDirectory() as d:
+                    frame, fw, fh = _first_frame(motion, d)
+                photo = ImageEditor().edit.remote([frame, photo], RECREATE_PROMPT, job_id, t0, fw, fh)
+                path = f"{project['owner_id']}/{project_id}/generated/{job_id}-character.png"
+                sb.storage.from_("media").upload(path, photo, {"content-type": "image/png", "upsert": "true"})
+                match = "video"
+            except Exception as e:  # noqa: BLE001
+                print(f"recreate failed, using the photo as is: {e!r}", flush=True)
+        clip = MotionVideo().animate.remote(motion, photo, inp.get("prompt") or "", inp.get("quality") or "fast",
+                                            match, job_id, t0)
+        with tempfile.TemporaryDirectory() as d:
+            data = _finish_motion(clip, motion, bool(inp.get("audio", True)), d)
+        path = f"{project['owner_id']}/{project_id}/generated/{job_id}-motion.mp4"
+        sb.storage.from_("media").upload(path, data, {"content-type": "video/mp4", "upsert": "true"})
+        sb.table("assets").insert({
+            "owner_id": project["owner_id"], "project_id": project_id, "kind": "generated_clip",
+            "storage_path": path, "file_name": "Motion control.mp4", "mime_type": "video/mp4",
+            "size_bytes": len(data),
+        }).execute()
+        _finish(sb, job_id, output={"storage_path": path}, gpu_seconds=round(time.time() - t0, 1))
+        sb.table("projects").update({"status": "ready"}).eq("id", project_id).execute()
+    except Exception as e:  # noqa: BLE001
+        print(f"motion failed: {e!r}", flush=True)
+        _finish(sb, job_id, error=e, gpu_seconds=round(time.time() - t0, 1))
+        sb.table("projects").update({"status": "failed"}).eq("id", project_id).execute()
+
+
+@app.function(image=gpu_image, secrets=secrets, timeout=7200)
+def motion_presets(only: str = "") -> list[str]:
+    """Render each ready-made motion once into the public motion-presets bucket (skips ones that exist)."""
+    import urllib.request
+
+    sb = _sb()
+    base = os.environ["SUPABASE_URL"].rstrip("/")
+    done = []
+    for pid, prompt in MOTION_PRESETS.items():
+        if only and pid not in only.split(","):
+            continue
+        try:
+            urllib.request.urlopen(f"{base}/storage/v1/object/public/motion-presets/{pid}.mp4", timeout=20).read(1)
+            done.append(f"{pid}: exists")
+            continue
+        except Exception:
+            pass
+        t = time.time()
+        try:
+            clip = VideoGenerator().animate.remote(prompt, *SIZES["9:16"], None, time.time())
+            sb.storage.from_("motion-presets").upload(f"{pid}.mp4", clip, {"content-type": "video/mp4", "upsert": "true"})
+            done.append(f"{pid}: {time.time() - t:.0f}s, {len(clip) // 1024} KB")
+        except Exception as e:  # noqa: BLE001
+            done.append(f"{pid}: FAILED {e!r}"[:300])
+        print(done[-1], flush=True)
+    return done
+
+
+@app.local_entrypoint()
+def make_motion_presets(only: str = ""):
+    """`modal run worker/modal_app.py::make_motion_presets` (optionally --only excited,shocked)"""
+    print("\n".join(motion_presets.remote(only)))
+
+
+@app.local_entrypoint()
+def motion_job(job_id: str):
+    """Run one motion job by id: `modal run worker/modal_app.py::motion_job --job-id X`"""
+    make_motion.remote(job_id)
+
+
 # --------------------------------------------------------------------------- web entry point
 
 
@@ -2332,6 +2623,41 @@ async def edit(request: Request):
         "input": {"items": clean},
     }).execute().data[0]
     render_edit.spawn(job["id"])
+    return {"ok": True, "job_id": job["id"]}
+
+
+@app.function(image=web_image, secrets=secrets)
+@modal.fastapi_endpoint(method="POST")
+async def motion(request: Request):
+    """The Create box's Motion control: {"project_id", "owner_id", "motion_path", "photo_path", "prompt",
+    "quality": fast|hd, "match": video|image, "audio"}. The web app has checked the user owns the project
+    and both files. Auth: Bearer WORKER_SHARED_SECRET."""
+    import hmac
+
+    auth = request.headers.get("authorization", "")
+    expected = f"Bearer {os.environ['WORKER_SHARED_SECRET']}"
+    if not hmac.compare_digest(auth.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    body = await request.json()
+    project_id, owner_id = str(body.get("project_id", "")), str(body.get("owner_id", ""))
+    paths = [str(body.get("motion_path", "")), str(body.get("photo_path", ""))]
+    ok_motion = paths[0].startswith("preset:") and paths[0].split(":", 1)[1] in MOTION_PRESETS
+    if not ok_motion and (not paths[0].startswith(f"{owner_id}/") or ".." in paths[0]):  # only the owner's own files
+        raise HTTPException(status_code=400, detail="bad file")
+    if not paths[1].startswith(f"{owner_id}/") or ".." in paths[1]:
+        raise HTTPException(status_code=400, detail="bad file")
+    sb = _sb()
+    project = sb.table("projects").select("id, owner_id").eq("id", project_id).maybe_single().execute()
+    if not project or not project.data or project.data["owner_id"] != owner_id:
+        raise HTTPException(status_code=404, detail="project not found")
+    job = sb.table("generation_jobs").insert({
+        "owner_id": owner_id, "project_id": project_id, "job_type": "motion", "status": "queued",
+        "input": {"motion_path": paths[0], "photo_path": paths[1], "prompt": str(body.get("prompt") or "")[:600],
+                  "quality": "hd" if body.get("quality") == "hd" else "fast",
+                  "match": "image" if body.get("match") == "image" else "video",
+                  "audio": bool(body.get("audio", True)), "recreate": bool(body.get("recreate", True))},
+    }).execute().data[0]
+    make_motion.spawn(job["id"])
     return {"ok": True, "job_id": job["id"]}
 
 

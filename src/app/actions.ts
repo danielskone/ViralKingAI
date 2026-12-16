@@ -2,6 +2,7 @@
 
 import { paramsFor } from "@/lib/audio-params";
 import { captionFrom } from "@/lib/ugc-scripts";
+import { isPreset } from "@/lib/motion-presets";
 import { renderOptionsFrom } from "@/lib/render-options";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
@@ -206,6 +207,64 @@ export async function createAndGenerate(formData: FormData) {
     await supabase.from("projects").update({ status: "failed" }).eq("id", project.id);
     await supabase.from("generation_jobs").delete().eq("id", job.id);
   }
+  revalidatePath("/dashboard");
+  redirect(`/projects/${project.id}${failure ? `?error=${encodeURIComponent(failure)}` : ""}`);
+}
+
+/** Motion control (like Kling's): a character photo copies the moves of a motion video. */
+export async function createMotion(formData: FormData) {
+  const motionId = String(formData.get("motion_id") ?? "");
+  const characterId = String(formData.get("character_id") ?? "");
+  if (!motionId || !characterId) redirect("/dashboard?error=" + encodeURIComponent("Pick a motion video and a character photo first."));
+  const prompt = String(formData.get("idea") ?? "").trim().slice(0, 600);
+  const match = formData.get("match") === "image" ? "image" : "video";
+  const aspect = ["9:16", "16:9", "1:1"].includes(String(formData.get("aspect_ratio"))) ? String(formData.get("aspect_ratio")) : "9:16";
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
+  // RLS limits these to the caller's own library.
+  const presetId = motionId.startsWith("preset:") ? motionId.slice(7) : "";
+  const { data: picks } = await supabase.from("assets").select("id, kind, storage_path, mime_type, file_name").in("id", presetId ? [characterId] : [motionId, characterId]);
+  const motion = presetId && isPreset(presetId)
+    ? { id: motionId, kind: "video", storage_path: motionId, mime_type: "video/mp4", file_name: presetId }
+    : picks?.find((p) => p.id === motionId);
+  const character = picks?.find((p) => p.id === characterId);
+  if (!motion || !(motion.kind === "video" || motion.kind === "generated_clip" || motion.kind === "export" || motion.mime_type?.startsWith("video/")))
+    redirect("/dashboard?error=" + encodeURIComponent("That motion video is gone. Pick another one."));
+  if (!character || character.mime_type?.startsWith("video/"))
+    redirect("/dashboard?error=" + encodeURIComponent("Pick a photo of your character."));
+  const words = (prompt || `${character.file_name?.replace(/\.[a-z0-9]+$/i, "") ?? ""} motion`).replace(/[^\p{L}\p{N}\s'-]/gu, "").split(/\s+/).filter(Boolean);
+  const title = "Motion: " + (words.slice(0, 5).join(" ") || "character") + (words.length > 5 ? "…" : "");
+  const { data: project, error } = await supabase
+    .from("projects")
+    .insert({ title, offer_description: prompt || null, aspect_ratio: aspect, status: "generating" })
+    .select("id")
+    .single();
+  if (error) throw new Error(error.message);
+  const submit = process.env.WORKER_SUBMIT_URL;
+  const secret = process.env.WORKER_SHARED_SECRET;
+  const url = process.env.WORKER_MOTION_URL ?? submit?.replace("-submit.", "-motion.");
+  let failure: string | null = null;
+  if (!url || !secret) failure = "The AI worker isn't connected yet.";
+  else {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
+        body: JSON.stringify({
+          project_id: project.id, owner_id: user.id, motion_path: motion.storage_path, photo_path: character.storage_path,
+          prompt, quality: formData.get("motion_quality") === "hd" ? "hd" : "fast", match, audio: formData.get("audio") !== "off",
+          recreate: formData.get("recreate") !== "off",
+        }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!res.ok) failure = `Motion control didn't start (error ${res.status}). Try again.`;
+    } catch {
+      failure = "Motion control didn't start. Try again in a moment.";
+    }
+  }
+  if (failure) await supabase.from("projects").update({ status: "failed" }).eq("id", project.id);
   revalidatePath("/dashboard");
   redirect(`/projects/${project.id}${failure ? `?error=${encodeURIComponent(failure)}` : ""}`);
 }

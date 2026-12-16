@@ -2,16 +2,179 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { createAndGenerate, enhancePrompt } from "@/app/actions";
+import { createAndGenerate, createMotion, enhancePrompt } from "@/app/actions";
 import { uploadToLibrary } from "@/components/LibraryUpload";
 import ProductLink from "@/components/ProductLink";
 import { CTA_OPTIONS, DEFAULT_CTA } from "@/lib/cta";
 import { UGC_SCRIPTS, type UgcScript } from "@/lib/ugc-scripts";
+import { MOTION_CATS, MOTION_PRESETS, presetUrl } from "@/lib/motion-presets";
 import Link from "next/link";
 import { Arrow, Box, Check, ChevronDown, Film, Layers, Mic, Play, Plus, Ratio, Sparkle, User } from "@/components/icons";
 
 type Item = { id: string; url?: string; thumb?: string; file_name: string | null };
 export type StudioProject = { id: string; title: string; thumb?: string };
+type Mode = "ad" | "motion";
+const MODES: { value: Mode; label: string; hint: string }[] = [
+  { value: "ad", label: "AI ad", hint: "The AI writes the script and films your ad" },
+  { value: "motion", label: "Motion control", hint: "Your character copies the moves of a video" },
+];
+const MOTION_QUALITY = [
+  { value: "fast", label: "Fast · 480p", hint: "About 5 to 8 minutes, saved at 1080p" },
+  { value: "hd", label: "HD · 720p", hint: "Sharper, about twice as long and twice the cost" },
+];
+const MATCH = [
+  { value: "video", label: "Matches video", hint: "The clip takes the motion video's shape and framing" },
+  { value: "image", label: "Matches image", hint: "The clip keeps your photo's shape and framing" },
+];
+
+/** Kling-style Motion Library: the videos in your library whose moves a character can copy. */
+function MotionPicker({ items, value, onChange, userId }: { items: Item[]; value: string | null; onChange: (id: string | null) => void; userId: string }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<string>(items.length ? "mine" : "Emotions");
+  const ref = useRef<HTMLDivElement>(null);
+  const preset = value?.startsWith("preset:") ? MOTION_PRESETS.find((p) => `preset:${p.id}` === value) : undefined;
+  const mine = items.find((i) => i.id === value);
+  const chosen = preset ? { url: presetUrl(preset.id), file_name: preset.label } : mine;
+  const hover = {
+    onMouseEnter: (e: React.MouseEvent<HTMLButtonElement>) => void e.currentTarget.querySelector("video")?.play().catch(() => {}),
+    onMouseLeave: (e: React.MouseEvent<HTMLButtonElement>) => e.currentTarget.querySelector("video")?.pause(),
+  };
+  useEffect(() => {
+    const close = (e: MouseEvent | TouchEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
+    document.addEventListener("mousedown", close);
+    document.addEventListener("touchstart", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("touchstart", close);
+    };
+  }, []);
+  return (
+    <div ref={ref} className="relative">
+      {open && <div className="fixed inset-0 z-40 bg-black/60 sm:hidden" onClick={() => setOpen(false)} />}
+      <button type="button" onClick={() => setOpen(!open)} className={"chip" + (chosen ? " chip-on" : "")}
+        title="The video whose moves your character copies (dances, gestures, walking, talking)">
+        {chosen?.url
+          ? <video src={`${chosen.url}#t=0.1`} muted playsInline preload="metadata" className="h-5 w-4 rounded object-cover" />
+          : <Play className="h-4 w-4" />}
+        {chosen ? (chosen.file_name ?? "Motion").replace(/\.[a-z0-9]+$/i, "").slice(0, 16) : "Motion video"}
+      </button>
+      {open && (
+        <div className="fixed inset-x-3 bottom-3 z-50 rounded-2xl border border-gold/30 bg-panel p-3 shadow-2xl shadow-black/60 sm:absolute sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-2 sm:w-[26rem]">
+          <div className="mb-2 flex items-center justify-between">
+            <p className="eyebrow">Motion library</p>
+            {value && <button type="button" className="text-xs text-muted hover:text-foreground" onClick={() => { onChange(null); setOpen(false); }}>Clear</button>}
+          </div>
+          <div className="mb-2 flex flex-wrap gap-1 text-xs">
+            {["mine", ...MOTION_CATS].map((t) => (
+              <button type="button" key={t} onClick={() => setTab(t)}
+                className={"rounded-full px-2.5 py-1 " + (tab === t ? "gold-bg font-semibold text-black" : "bg-card text-muted hover:text-foreground")}>
+                {t === "mine" ? "My motions" : t}
+              </button>
+            ))}
+          </div>
+          {tab !== "mine" ? (
+            <div className="grid max-h-[55vh] grid-cols-4 gap-2 overflow-y-auto overscroll-contain sm:max-h-80">
+              {MOTION_PRESETS.filter((p) => p.cat === tab).map((p) => (
+                <button type="button" key={p.id} onClick={() => { onChange(`preset:${p.id}`); setOpen(false); }} {...hover}
+                  className={"relative aspect-[9/16] overflow-hidden rounded-xl border bg-black " + (value === `preset:${p.id}` ? "border-gold" : "border-border hover:border-gold/60")}>
+                  <video src={`${presetUrl(p.id)}#t=0.5`} muted loop playsInline preload="metadata" className="absolute inset-0 h-full w-full object-cover" />
+                  <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/80 to-transparent px-1.5 pb-1 pt-3 text-left text-[10px] text-white">{p.label}</span>
+                  {value === `preset:${p.id}` && <span className="gold-bg absolute right-1 top-1 rounded-full p-0.5 text-black"><Check className="h-3 w-3" /></span>}
+                </button>
+              ))}
+            </div>
+          ) : (
+          <div className="grid max-h-[55vh] grid-cols-4 gap-2 overflow-y-auto overscroll-contain sm:max-h-80">
+            <label className="relative flex aspect-[9/16] cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-border text-center text-xs text-muted hover:border-gold/60 hover:text-foreground">
+              <Plus className="h-4 w-4" />{busy ? "Uploading…" : "Upload a video"}
+              <input type="file" accept="video/*" className="hidden" disabled={busy} onChange={async (e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (!f) return;
+                setBusy(true);
+                try {
+                  const id = await uploadToLibrary(f, userId, "auto");
+                  onChange(id);
+                  setOpen(false);
+                  router.refresh();
+                } catch (x) { alert((x as Error).message); }
+                setBusy(false);
+              }} />
+            </label>
+            {items.map((i, n) => (
+              <button type="button" key={i.id} onClick={() => { onChange(i.id); setOpen(false); }}
+                {...hover}
+                className={"relative aspect-[9/16] overflow-hidden rounded-xl border bg-black " + (i.id === value ? "border-gold" : "border-border hover:border-gold/60")}>
+                {i.url && <video src={`${i.url}#t=0.1`} muted loop playsInline preload="metadata" className="absolute inset-0 h-full w-full object-cover" />}
+                <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/80 to-transparent px-1.5 pb-1 pt-3 text-left text-[10px] text-white">
+                  {(i.file_name ?? `Motion ${items.length - n}`).replace(/\.[a-z0-9]+$/i, "")}
+                </span>
+                {i.id === value && <span className="gold-bg absolute right-1 top-1 rounded-full p-0.5 text-black"><Check className="h-3 w-3" /></span>}
+              </button>
+            ))}
+          </div>
+          )}
+          {tab === "mine" && !items.length && <p className="mt-2 text-xs text-muted">Upload a clip of someone dancing, talking or posing. Up to 10 seconds is used.</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Motion control, like Kling 3.0: pick a motion video and a character photo, and the AI makes the character do the moves. */
+function MotionComposer({ avatars, motions, userId, onMode }: { avatars: Item[]; motions: Item[]; userId: string; onMode: (m: Mode) => void }) {
+  const [idea, setIdea] = useState("");
+  const [motion, setMotion] = useState<string | null>(null);
+  const [character, setCharacter] = useState<string | null>(null);
+  const [aspect, setAspect] = useState<"9:16" | "16:9" | "1:1">("9:16");
+  const [audio, setAudio] = useState(true);
+  const [quality, setQuality] = useState("fast");
+  const [match, setMatch] = useState("video");
+  const [recreate, setRecreate] = useState(true);
+  const [pending, setPending] = useState(false);
+  const ready = !!motion && !!character;
+  return (
+    <form action={createMotion} onSubmit={(e) => { if (!ready) { e.preventDefault(); alert("Pick a motion video and a character photo first."); return; } setPending(true); }}
+      className="gold-ring rounded-3xl border border-gold/30 bg-card p-4 sm:p-5">
+      <input type="hidden" name="motion_id" value={motion ?? ""} />
+      <input type="hidden" name="character_id" value={character ?? ""} />
+      <input type="hidden" name="aspect_ratio" value={aspect} />
+      <input type="hidden" name="audio" value={audio ? "on" : "off"} />
+      <input type="hidden" name="motion_quality" value={quality} />
+      <input type="hidden" name="match" value={recreate ? "video" : match} />
+      <input type="hidden" name="recreate" value={recreate ? "on" : "off"} />
+      <textarea name="idea" value={idea} onChange={(e) => setIdea(e.target.value)} rows={3} maxLength={600}
+        placeholder="Pick a motion video and a character photo. Optionally describe the look, e.g. bright bedroom, soft daylight."
+        className="w-full resize-none bg-transparent text-base leading-relaxed text-foreground outline-none placeholder:text-muted/70" />
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Dropdown icon={<Sparkle className="h-4 w-4" />} label="Mode" options={MODES} value={"motion" as Mode} onChange={onMode} />
+        <MotionPicker items={motions} value={motion} onChange={setMotion} userId={userId} />
+        <Picker icon={<User className="h-4 w-4" />} label="Character" items={avatars} value={character} onChange={setCharacter} kind="avatar" userId={userId} />
+        <button type="button" onClick={() => setAudio(!audio)} title="Keep the motion video's own sound in the new clip"
+          className={"chip" + (audio ? " chip-on" : "")}>
+          {audio ? <Check className="h-4 w-4" /> : <Mic className="h-4 w-4" />} Audio
+        </button>
+        <Dropdown icon={<Sparkle className="h-4 w-4" />} label="Quality" options={MOTION_QUALITY} value={quality} onChange={setQuality} />
+        <button type="button" onClick={() => setRecreate(!recreate)}
+          title="First puts your character into the motion video's first frame (same pose, framing and background, your character's face and outfit), so the moves line up. Best results."
+          className={"chip" + (recreate ? " chip-on" : "")}>
+          <Sparkle className="h-4 w-4" /> Recreate in scene
+        </button>
+        {!recreate && <Dropdown icon={<User className="h-4 w-4" />} label="Character orientation" options={MATCH} value={match} onChange={setMatch} />}
+        {!recreate && match === "image" && <Dropdown icon={<Ratio className="h-4 w-4" />} label="Format" options={FORMATS} value={aspect} onChange={setAspect} />}
+        <button disabled={pending} title="Generate"
+          className={"gold-bg ml-auto flex h-11 w-11 items-center justify-center rounded-full text-black transition hover:brightness-110 disabled:opacity-40" + (ready ? "" : " opacity-60")}>
+          {pending ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-black/30 border-t-black" /> : <Arrow />}
+        </button>
+      </div>
+      <p className="mt-3 border-t border-border pt-3 text-xs text-muted">
+        Your character copies the body, hand and face moves of the motion video. Clips up to 10 seconds, about 5 to 8 minutes each.
+      </p>
+    </form>
+  );
+}
 
 /** Opens the Final Cut style Studio editor on one of the user's projects. */
 function StudioMenu({ projects }: { projects: StudioProject[] }) {
@@ -357,7 +520,8 @@ function ScriptMenu({ onPick }: { onPick: (s: UgcScript) => void }) {
   );
 }
 
-export default function Composer({ products, avatars, userId, projects = [] }: { products: Item[]; avatars: Item[]; userId: string; projects?: StudioProject[] }) {
+export default function Composer({ products, avatars, userId, projects = [], motions = [] }: { products: Item[]; avatars: Item[]; userId: string; projects?: StudioProject[]; motions?: Item[] }) {
+  const [mode, setMode] = useState<Mode>("ad");
   const [idea, setIdea] = useState("");
   const [product, setProduct] = useState<string | null>(null);
   const [avatar, setAvatar] = useState<string | null>(null);
@@ -423,6 +587,7 @@ export default function Composer({ products, avatars, userId, projects = [] }: {
     setAutoN(autoN + 1);
   };
 
+  if (mode === "motion") return <MotionComposer avatars={avatars} motions={motions} userId={userId} onMode={setMode} />;
   return (
     <form action={createAndGenerate} onSubmit={() => setPending(true)} className="gold-ring rounded-3xl border border-gold/30 bg-card p-4 sm:p-5">
       <input type="hidden" name="product_id" value={product ?? ""} />
@@ -450,6 +615,7 @@ export default function Composer({ products, avatars, userId, projects = [] }: {
         onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) (e.currentTarget.form as HTMLFormElement).requestSubmit(); }}
       />
       <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Dropdown icon={<Sparkle className="h-4 w-4" />} label="Mode" options={MODES} value={mode} onChange={setMode} />
         <Picker icon={<Box className="h-4 w-4" />} label="Product" items={products} value={product} onChange={setProduct} kind="product" userId={userId} />
         <Picker icon={<User className="h-4 w-4" />} label="Avatar" items={avatars} value={avatar} onChange={setAvatar} kind="avatar" userId={userId} />
         <Dropdown icon={<Ratio className="h-4 w-4" />} label="Format" options={FORMATS} value={aspect} onChange={setAspect} />

@@ -54,7 +54,11 @@ export default async function ProjectPage({
   // What the AI is doing right now, shown next to the spinner.
   const sceneJobs = run.filter((j) => j.job_type !== "script");
   const scenesDone = sceneJobs.filter((j) => j.status === "succeeded").length;
-  const stage = !sceneJobs.length
+  const motionJob = run.find((j) => j.job_type === "motion" && (j.status === "queued" || j.status === "running"));
+  const motionStage = (motionJob?.output as { stage?: string } | null)?.stage;
+  const stage = motionJob
+    ? `Motion control: ${motionStage ?? "starting the GPU"}… (about 5 to 10 minutes)`
+    : !sceneJobs.length
     ? "Writing your script…"
     : scenesDone < sceneJobs.length
       ? `Filming scene ${Math.min(scenesDone + 1, sceneJobs.length)} of ${sceneJobs.length}…`
