@@ -1,0 +1,18 @@
+name: tmp remake massager
+on:
+  push:
+    branches: [tmp-remake-massager]
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r worker/requirements.txt
+      - run: modal run worker/modal_app.py::tmp_settle --project-id 9a88b8b8-4acd-42cb-b0a1-7070407f5e17

@@ -2734,3 +2734,8 @@ async def submit(request: Request):
     else:
         raise HTTPException(status_code=400, detail="unsupported job type")
     return {"ok": True}
+
+
+@app.function(image=gpu_image, secrets=secrets, timeout=1800)
+def tmp_settle(project_id: str):
+    _settle_project(_sb(), project_id)
