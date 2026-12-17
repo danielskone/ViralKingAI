@@ -68,11 +68,20 @@ NEGATIVE = (
     "blurry, low quality, distorted, deformed hands, extra fingers, watermark, text, logo artifacts, flicker, "
     "out of focus, blurry face, soft focus, face out of focus, background in focus while face is blurry, "
     "garbled letters, smeared details, low resolution, "
+    "product bending, product stretching, product pulled apart, product breaking, product melting, "
+    "product changing shape, product splitting in two, "
     "cinematic color grading, studio lighting, dramatic lighting, film look, glossy commercial, CGI, plastic skin"
 )
 # TV commercial style (Daniel's "Viral Attraction" reference, 2026-12-02) wants a polished, lit look with
 # glowing graphics, so it drops the anti-commercial terms at the end of NEGATIVE.
 NEGATIVE_TV = NEGATIVE.split(", cinematic color grading")[0]
+# Added to every shot that has the product in it (Daniel, 2026-12-17: the creator pulled a neck
+# massager apart instead of just talking about it). Video models love to "demo" a product by bending,
+# stretching or opening it, which deforms it; this keeps it one solid, unchanged object in her hands.
+PRODUCT_STEADY = (" The product stays one solid, rigid object with its exact shape, size and color the whole "
+                  "time: they hold it calmly and steadily, show it to the camera and simply talk about it. "
+                  "They never pull it apart, stretch, bend, twist, squeeze, open, unfold or take it apart, and it "
+                  "never changes shape, splits or melts; their hands stay relaxed on it or make small gestures.")
 # Added to every shot so the face (and lip sync) stays crisp instead of the camera focusing past it.
 # It also pushes every shot toward the real-phone UGC look of Daniel's reference videos.
 SHARP = (", shot on an iPhone, natural daylight, realistic skin texture, sharp focus on the face and the "
@@ -158,10 +167,10 @@ VOICE_STYLE = {  # Kokoro voice id -> how LTX should make the voice sound
 }
 
 
-def _silent_prompt(prompt: str) -> str:
+def _silent_prompt(prompt: str, product: bool = False) -> str:
     """Scene prompt for a clip with no speech (silent or narrator scenes), rendered by the fast LTX model."""
     clean = re.sub(r"[\"“][^\"”]*[\"”]", "", prompt).strip()
-    return (f"{clean.rstrip(' .')}{SHARP}. Nobody talks: mouths stay relaxed or softly smiling, no speaking, "
+    return (f"{clean.rstrip(' .')}{SHARP}.{PRODUCT_STEADY if product else ''} Nobody talks: mouths stay relaxed or softly smiling, no speaking, "
             "no lip movement. The audio is only quiet, soft room tone, with no voices and no music.")
 
 
@@ -176,7 +185,7 @@ def _strip_audio(video: bytes) -> bytes:
         return open(out, "rb").read()
 
 
-def _voice_prompt(prompt: str, line: str, voice: str) -> str:
+def _voice_prompt(prompt: str, line: str, voice: str, product: bool = False) -> str:
     """Scene prompt + the exact words, written the way LTX-2 captions describe sound."""
     male = len(voice) > 1 and voice[1] == "m"
     who, pron, poss = ("man", "He", "his") if male else ("woman", "She", "her")
@@ -188,7 +197,7 @@ def _voice_prompt(prompt: str, line: str, voice: str) -> str:
     keep = [x for x in re.split(r"(?<=[.!?])\s+", clean.strip()) if not re.search(r"\b(says?|saying|said)\b", x)]
     prompt = " ".join(keep) or prompt
     return (
-        f"{prompt.rstrip(' .')}{SHARP}. {pron} speaks directly to the camera the whole time in {style} {who}'s "
+        f"{prompt.rstrip(' .')}{SHARP}.{PRODUCT_STEADY if product else ''} {pron} speaks directly to the camera the whole time in {style} {who}'s "
         f"voice, casual and excited like talking to a friend, saying: \"{line}\" {pron} says every word clearly "
         f"at an easy pace, finishes the whole sentence, then smiles at the camera. {poss.capitalize()} lips, jaw "
         f"and face move naturally in sync with every word. The audio is only {poss} clear, close phone-microphone "
@@ -899,12 +908,12 @@ class ScriptWriter:
                 "Style rules for EVERY shot: a bright, modern, tidy home in calm neutral tones (white walls, "
                 "warm wood, grey or beige sofa, a green plant); soft natural window daylight; a locked-off tripod "
                 "or a very slow push-in, eye level, 35-50mm lens; small natural human motion only (breathing, "
-                "blinking, a slow exhale, settling into the sofa, a soft smile, adjusting the product with "
-                "their hands); the person stays seated or standing in the same spot with a normal body: two arms, two "
+                "blinking, a slow exhale, settling into the sofa, a soft smile, resting their hands on the "
+                "product); the person stays seated or standing in the same spot with a normal body: two arms, two "
                 "legs, no limbs or objects suddenly appearing, no knee or leg rising into the frame; a product "
                 "that is worn (like a neck massager) stays on the neck and shoulders, never held in front of "
-                "the face; casual comfy clothes (long-sleeve tee, leggings, jeans); the product is used "
-                "for real and its texture, buttons, lights and stitching are clearly visible; everything in "
+                "the face; casual comfy clothes (long-sleeve tee, leggings, jeans); the product keeps its exact shape (never pulled apart, stretched, bent "
+                "or opened up) and its texture, buttons, lights and stitching are clearly visible; everything in "
                 "tack-sharp focus with deep depth of field, real skin texture and pores, natural colors, no "
                 "beauty filter, no on-screen text or logos. Reply with JSON only."
             )
@@ -918,7 +927,7 @@ class ScriptWriter:
             recipe = (
                 "Follow this shot order (it is how the best lifestyle product videos are cut): scene 1 = PROBLEM, "
                 "the person feels the everyday pain or annoyance the product solves (rubs a sore neck, sighs at "
-                "a mess, looks tired), a relatable small moment; scene 2 = FIRST USE, they put on, open or switch "
+                "a mess, looks tired), a relatable small moment; scene 2 = FIRST USE, they put on or switch "
                 "on the product, slow push-in toward their hands so the details, buttons and texture show; "
                 "middle scenes = RELIEF and EVERYDAY LIFE, eyes closed and visibly relaxed, or using it while "
                 "doing something normal in the same home (working on a laptop, reading on the sofa, lying in bed); "
@@ -939,9 +948,10 @@ class ScriptWriter:
                 "or desk otherwise); soft natural daylight from a window, no studio lights; casual, pretty, "
                 "everyday outfit (tank top, cropped cardigan, sweats); a very expressive creator: wide eyes, "
                 "raised eyebrows, an open-mouthed 'oh my gosh' face, big smiles, talking with their hands. "
-                "The product is handled for real: held up beside the face toward the lens so its details "
-                "show, then used (applied to the skin, sipped through the straw, blended, worn, opened, "
-                "clasped). Face and product both in sharp focus, real skin texture, no on-screen text. "
+                "The product is shown, not taken apart: held up steadily beside the face toward the lens so its "
+                "details show, turned a little, pointed at, or worn or applied exactly the way it is normally "
+                "used, while the creator talks about it. It always keeps its exact shape: never pull it apart, "
+                "stretch, bend, twist, unfold or open it up. Face and product both in sharp focus, real skin texture, no on-screen text. "
                 "Reply with JSON only."
             )
             example = (
@@ -955,8 +965,8 @@ class ScriptWriter:
             recipe = (
                 "Follow this shot order (it is how the best UGC ads are cut): scene 1 = HOOK, medium close-up, "
                 "the creator leans in with a shocked or excited face and holds the product up beside their face; "
-                "middle scenes = DEMO, they actually use the product, with a close shot of the product in their "
-                "hand near the lens (applying it, pouring, sipping, opening, wearing it) while still talking; "
+                "middle scenes = DEMO, a close shot of the product held steadily in their hand near the lens (or "
+                "worn or applied the normal way) while they point at a feature and keep talking about it; "
                 "last scene = PAYOFF, they step back a little into a medium shot showing the result or "
                 "the look, hold the product up and smile at the camera. "
             )
@@ -1313,6 +1323,7 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                         "voice": voice,
                         "narrator": narrator,
                         "style": style,
+                        "holds_product": bool(product),
                         # The last scene ends on the customer's real product photo with the call to action.
                         # UGC style ends on the creator holding the product, not a still photo card.
                         "end_card": (product if (product and not model_shot and i == len(script["scenes"]) - 1)
@@ -1768,6 +1779,9 @@ def make_scene(job_id: str):
             image.save(buf, "PNG")
             png = buf.getvalue()
         data, voice_mode = None, None
+        # Scenes with the product in them get the "hold it, don't take it apart" rule. Older jobs
+        # have no holds_product flag, so a product-in-hand photo counts too.
+        holds = bool(inp.get("holds_product") or inp.get("model_shot"))
         narrate_it = bool(inp.get("narrator") and inp.get("voice") and inp.get("line"))
         if narrate_it:
             voice_mode = "narrator"  # silent picture first, the voice-over is added below
@@ -1775,7 +1789,7 @@ def make_scene(job_id: str):
             # Best quality: picture and voice made together, so the lips really match.
             _stage(sb, job_id, "animating with voice", t0)
             try:
-                call = VoiceVideo().render.spawn(_voice_prompt(inp["prompt"], inp["line"], inp["voice"]), w, h, png,
+                call = VoiceVideo().render.spawn(_voice_prompt(inp["prompt"], inp["line"], inp["voice"], holds), w, h, png,
                                                  num_frames=_clip_frames(inp["line"]))
                 try:
                     # Leave enough time for the backup path if this one fails.
@@ -1794,7 +1808,7 @@ def make_scene(job_id: str):
             # (about $1.10 a scene). Its own audio is dropped; narrator scenes get the voice-over below.
             _stage(sb, job_id, "animating", t0)
             try:
-                call = VoiceVideo().render.spawn(_silent_prompt(inp["prompt"]), w, h, png)
+                call = VoiceVideo().render.spawn(_silent_prompt(inp["prompt"], holds), w, h, png)
                 try:
                     data = _strip_audio(call.get(timeout=max(120, min(1500, VIDEO_TIMEOUT - (time.time() - t0) - 1500))))
                 except BaseException:
@@ -1804,7 +1818,7 @@ def make_scene(job_id: str):
                 print(f"fast silent render failed, using Wan: {se!r}", flush=True)
                 data = None
         if data is None:
-            data = VideoGenerator().animate.remote(inp["prompt"], w, h, png, t0,
+            data = VideoGenerator().animate.remote(inp["prompt"] + (PRODUCT_STEADY if holds else ""), w, h, png, t0,
                                                    NEGATIVE_TV if inp.get("style") == "tv" else "")
         if narrate_it:
             _stage(sb, job_id, "adding the narrator", t0)
