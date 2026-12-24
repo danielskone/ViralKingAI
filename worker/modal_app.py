@@ -1713,11 +1713,11 @@ def _two_image_instruction(instruction: str) -> str:
         "from the second image (if it is worn on the body, like a neck massager, it sits where it is really "
         "used, never in front of the face). Keep the person's face, hair, skin tone and body exactly the same. If the product "
         "is clothing (a top, pants, a dress, a matching set, a jacket), the person WEARS it in place of their own "
-        "clothes, with the exact same color, fabric, cut and fit, shown from the knees up so the whole outfit shows, "
+        "clothes, with the exact same color, fabric, cut and fit, shown full body from head to shoes (like a mirror try-on selfie, phone held beside the face so the face still shows) so the whole outfit shows, "
         "never held up or folded in their hands; if a model wears it in the second image, take only the clothes, never "
         "that model's face, hair or body. Otherwise keep their exact outfit, clothes, colors, patterns, shoes "
         "and accessories from the first image (never swap them for other clothes). Keep the product's shape, colors, prints and text exactly the same. Their whole "
-        "head and face stay fully inside the picture with space above the hair, framed from the waist up (knees up for clothing), "
+        "head and face stay fully inside the picture with space above the hair, framed from the waist up (full body, head to shoes, for clothing), "
         "facing the camera: never crop the head or face. The person's face appears only once, on "
         "the person: never put a face, photo or person on the product. No split screen, no collage. "
         + instruction
