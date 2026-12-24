@@ -1,5 +1,6 @@
-# Temporary: start a hand-made editor export on the deployed worker and wait for it.
+# Temporary: start two hand-made script jobs on the deployed worker (no files, just job ids).
 import modal
-f = modal.Function.from_name("viralking-ai", "render_edit")
-f.remote("3d56ec0c-cac7-4a0e-9ae7-a60444e48ab9")
-print("render_edit finished", flush=True)
+W = modal.Cls.from_name("viralking-ai", "ScriptWriter")
+for j in ["66ece6eb-17da-4011-b96d-7ea24656ecc9", "0ed07eb9-f7e8-4a42-be48-aff131b0287d"]:
+    W().run.spawn(j)
+print("spawned 2 jobs", flush=True)

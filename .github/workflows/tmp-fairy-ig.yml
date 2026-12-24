@@ -14,5 +14,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -r worker/requirements.txt
-      - run: modal run worker/modal_app.py::motion_job --job-id 6023a109-8c4d-4798-b89d-b71d3dc87cd3
+      - run: pip install modal
+      - run: python tmp/spawn.py
