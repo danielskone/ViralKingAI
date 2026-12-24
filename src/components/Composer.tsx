@@ -404,7 +404,8 @@ const VOICE_OPTS: { value: string; label: string; hint: string; preview?: string
   { value: "bm_george", label: "Man · British", hint: "British, classic", preview: `${SAMPLES}/bm_george.mp3` },
 ];
 const QUALITY = [
-  { value: "1080p", label: "1080p", hint: "Full HD, quickest to save and post" },
+  { value: "720p", label: "720p", hint: "The TikTok UGC look, smallest file" },
+  { value: "1080p", label: "1080p", hint: "Full HD" },
   { value: "2k", label: "2K", hint: "Sharper, upscaled to 1440p" },
   { value: "4k", label: "4K", hint: "Biggest file, upscaled to 2160p" },
 ];
@@ -571,7 +572,7 @@ export default function Composer({ products, avatars, userId, projects = [], mot
     setBeforeEnhance(null);
     setEnhance(true);
   };
-  const [quality, setQuality] = useState("1080p");
+  const [quality, setQuality] = useState("720p");
   const [thinking, setThinking] = useState("standard");
   const pickScript = (s: UgcScript) => {
     setIdea(s.text);
