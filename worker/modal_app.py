@@ -2604,7 +2604,7 @@ def make_clip(job_id: str):
         sb.storage.from_("media").upload(path, data, {"content-type": "video/mp4", "upsert": "true"})
         row = {"owner_id": job["owner_id"], "project_id": project_id, "storage_path": path,
                "mime_type": "video/mp4", "size_bytes": len(data)}
-        sb.table("assets").insert({**row, "kind": "generated_clip", "file_name": "Studio clip.mp4"}).execute()
+        # One asset row per file: storage_path is unique, so the clip is saved once, as the export.
         asset = sb.table("assets").insert({**row, "kind": "export", "file_name": "Full video.mp4"}).execute().data[0]
         _finish(sb, job_id, output={"asset_id": asset["id"], "storage_path": path}, gpu_seconds=round(time.time() - t0, 1))
         sb.table("projects").update({"status": "ready"}).eq("id", project_id).execute()
