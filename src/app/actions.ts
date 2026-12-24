@@ -132,6 +132,25 @@ function voiceFrom(formData: FormData): string | null {
   return VOICES.includes(v) ? v : null;
 }
 
+/** UGC Studio jobs are written by the worker (after the checks here), like Motion control. */
+async function submitStudioJob(job: { project_id: string; owner_id: string; job_type: "photo" | "clip"; input: Record<string, unknown> }): Promise<string | null> {
+  const url = process.env.WORKER_SUBMIT_URL;
+  const secret = process.env.WORKER_SHARED_SECRET;
+  if (!url || !secret) return "The GPU worker isn't connected yet (WORKER_SUBMIT_URL is not set).";
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ studio: job }),
+      cache: "no-store",
+    });
+    if (res.status === 429) return "Modal paused the GPU worker (spend limit reached). Raise the limit at modal.com/settings/usage, then try again.";
+    return res.ok ? null : `GPU worker refused the job (${res.status}).`;
+  } catch (e) {
+    return `Could not reach the GPU worker: ${(e as Error).message}`;
+  }
+}
+
 async function submitToWorker(jobId: string): Promise<string | null> {
   const url = process.env.WORKER_SUBMIT_URL;
   const secret = process.env.WORKER_SHARED_SECRET;
@@ -532,6 +551,8 @@ export async function studioPhotos(formData: FormData) {
   const count = Math.min(Math.max(Number(formData.get("count") ?? 4), 1), 4);
   if (!productId && !avatarId) redirect("/studio?error=" + encodeURIComponent("Pick a product or an avatar first."));
   const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
   const ids = [productId, avatarId].filter(Boolean) as string[];
   // RLS limits this to the caller's own library.
   const { data: picks } = await supabase.from("assets").select("id, storage_path, file_name").in("id", ids);
@@ -544,17 +565,10 @@ export async function studioPhotos(formData: FormData) {
     .select("id")
     .single();
   if (error) throw new Error(error.message);
-  const { data: job, error: jobErr } = await supabase
-    .from("generation_jobs")
-    .insert({
-      project_id: project.id,
-      job_type: "photo",
-      input: { product_path: product?.storage_path ?? null, avatar_path: avatar?.storage_path ?? null, prompt, count },
-    })
-    .select("id")
-    .single();
-  if (jobErr) throw new Error(jobErr.message);
-  const failure = await submitToWorker(job.id);
+  const failure = await submitStudioJob({
+    project_id: project.id, owner_id: user.id, job_type: "photo",
+    input: { product_path: product?.storage_path ?? null, avatar_path: avatar?.storage_path ?? null, prompt, count },
+  });
   if (failure) await supabase.from("projects").update({ status: "failed" }).eq("id", project.id);
   revalidatePath("/dashboard");
   redirect(`/studio?project=${project.id}${failure ? `&error=${encodeURIComponent(failure)}` : ""}`);
@@ -567,22 +581,17 @@ export async function studioAnimate(formData: FormData) {
   const prompt = String(formData.get("prompt") ?? "").trim().slice(0, 2500);
   const seconds = [5, 8, 10].includes(Number(formData.get("seconds"))) ? Number(formData.get("seconds")) : 5;
   const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
   // RLS: the photo must be one of the caller's own, in this project.
   const { data: photo } = await supabase.from("assets").select("id, storage_path, project_id").eq("id", imageId).maybeSingle();
   if (!photo || photo.project_id !== projectId) redirect(`/studio?project=${projectId}&error=${encodeURIComponent("Pick one of the photos first.")}`);
   await supabase.from("projects").update({ status: "generating" }).eq("id", projectId);
-  const { data: job, error } = await supabase
-    .from("generation_jobs")
-    .insert({
-      project_id: projectId,
-      job_type: "clip",
-      input: { image_path: photo.storage_path, image_id: photo.id, prompt, seconds, ...renderOptionsFrom(formData),
-               ...captionFrom(formData.get("caption_title"), formData.get("caption_sub")) },
-    })
-    .select("id")
-    .single();
-  if (error) throw new Error(error.message);
-  const failure = await submitToWorker(job.id);
+  const failure = await submitStudioJob({
+    project_id: projectId, owner_id: user.id, job_type: "clip",
+    input: { image_path: photo.storage_path, image_id: photo.id, prompt, seconds, ...renderOptionsFrom(formData),
+             ...captionFrom(formData.get("caption_title"), formData.get("caption_sub")) },
+  });
   if (failure) await supabase.from("projects").update({ status: "failed" }).eq("id", projectId);
   revalidatePath(`/studio`);
   redirect(`/studio?project=${projectId}${failure ? `&error=${encodeURIComponent(failure)}` : ""}`);

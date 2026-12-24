@@ -2834,6 +2834,27 @@ async def enhance(request: Request):
                                                     "tv" if body.get("style") == "tv" else "")
     return {"text": text or idea}
 
+def _studio_job(req: dict):
+    """UGC Studio: the web app has checked the signed-in user owns the project and files (like the
+    motion endpoint), so the job row is written here with the service key and started at once."""
+    owner_id, project_id = str(req.get("owner_id", "")), str(req.get("project_id", ""))
+    job_type, inp = req.get("job_type"), req.get("input") or {}
+    if job_type not in ("photo", "clip") or not isinstance(inp, dict):
+        raise HTTPException(status_code=400, detail="bad job")
+    for key in ("product_path", "avatar_path", "image_path"):
+        v = inp.get(key)
+        if v and (not str(v).startswith(f"{owner_id}/") or ".." in str(v)):  # only the owner's own files
+            raise HTTPException(status_code=400, detail="bad file")
+    sb = _sb()
+    project = sb.table("projects").select("id, owner_id").eq("id", project_id).maybe_single().execute()
+    if not project or not project.data or project.data["owner_id"] != owner_id:
+        raise HTTPException(status_code=404, detail="project not found")
+    job = sb.table("generation_jobs").insert({
+        "owner_id": owner_id, "project_id": project_id, "job_type": job_type, "status": "queued", "input": inp,
+    }).execute().data[0]
+    (make_photos if job_type == "photo" else make_clip).spawn(job["id"])
+    return {"ok": True, "job_id": job["id"]}
+
 
 @app.function(image=web_image, secrets=secrets)
 @modal.fastapi_endpoint(method="POST")
@@ -2846,6 +2867,8 @@ async def submit(request: Request):
     if not hmac.compare_digest(auth.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="unauthorized")
     body = await request.json()
+    if isinstance(body.get("studio"), dict):
+        return _studio_job(body["studio"])
     job_id = str(body.get("job_id", ""))
     job = (
         _sb().table("generation_jobs").select("id, job_type, status")
