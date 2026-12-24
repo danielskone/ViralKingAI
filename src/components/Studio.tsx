@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { useRouter } from "next/navigation";
 import { studioAnimate, studioPhotos } from "@/app/actions";
-import { CTAS, HOOKS, LENGTHS, MOTION_BASE, MOVES, PHOTO_COST, SCENES, clipCost, photoPrompt } from "@/lib/studio";
+import { CTAS, HOOKS, LENGTHS, MOTION_BASE, MOVES, SCENES, clipCost, photoPrompt } from "@/lib/studio";
 import { Check, Film, Sparkle, Upload } from "@/components/icons";
 
 type Item = { id: string; file_name: string | null; url?: string; thumb?: string };
@@ -193,7 +193,7 @@ export default function Studio({ products, avatars, project, jobs, photos, video
                 </div>
               </div>
               <div className="w-full sm:w-72">
-                <Go><Sparkle className="h-4 w-4" /> Make {count} photo{count > 1 ? "s" : ""} · ≈ ${(PHOTO_COST * count + 0.05).toFixed(2)}</Go>
+                <Go><Sparkle className="h-4 w-4" /> Make {count} photo{count > 1 ? "s" : ""} · Free</Go>
               </div>
             </div>
           </form>

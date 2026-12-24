@@ -54,6 +54,7 @@ export const CTAS = [
 
 export const LENGTHS = [5, 8, 10] as const;
 /** Rough GPU cost, in dollars, shown next to the buttons. */
+// About $0.03 a photo of GPU time, covered by the monthly Modal credit, so the button shows "Free".
 export const PHOTO_COST = 0.03;
 export const clipCost = (seconds: number) => (seconds <= 5 ? 0.15 : seconds <= 8 ? 0.22 : 0.3);
 
