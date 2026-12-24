@@ -169,9 +169,33 @@ VOICE_STYLE = {  # Kokoro voice id -> how LTX should make the voice sound
 
 def _silent_prompt(prompt: str, product: bool = False) -> str:
     """Scene prompt for a clip with no speech (silent or narrator scenes), rendered by the fast LTX model."""
-    clean = re.sub(r"[\"“][^\"”]*[\"”]", "", prompt).strip()
-    return (f"{clean.rstrip(' .')}{SHARP}.{PRODUCT_STEADY if product else ''} Nobody talks: mouths stay relaxed or softly smiling, no speaking, "
+    clean = _keep_framing(re.sub(r"[\"“][^\"”]*[\"”]", "", prompt).strip())
+    return (f"{clean.rstrip(' .')}{SHARP}.{PRODUCT_STEADY if product else ''}{SAME_LOOK} Nobody talks: mouths stay relaxed or softly smiling, no speaking, "
             "no lip movement. The audio is only quiet, soft room tone, with no voices and no music.")
+
+
+CLOTHING_WORDS = re.compile(
+    r"\b(sweater|sweatshirt|hoodie|cardigan|jumper|pullover|t-shirt|shirt|blouse|crop top|tank top|cami|dress|"
+    r"skirt|pants|trousers|joggers|leggings|jeans|shorts|jacket|coat|blazer|vest|lounge ?set|two-piece|"
+    r"matching set|outfit|tracksuit|romper|jumpsuit|bodysuit|loungewear|pajamas?|swimsuit|bikini|lingerie|bra)\b",
+    re.I)
+
+
+def _is_clothing(product_desc: str) -> bool:
+    """True when the product photo shows something worn on the body, so she wears it instead of holding it."""
+    return bool(CLOTHING_WORDS.search(product_desc or ""))
+
+
+# Image-to-video models re-invent the face when a prompt asks for a closer shot than the starting
+# picture (Daniel, 2026-12-24: scene 2 was a "close-up" of a full-body photo and showed a different
+# woman). Keep the picture's framing and say plainly that the person and outfit stay the same.
+SAME_LOOK = (" The camera keeps the same framing as the starting picture the whole time, with no zoom in and "
+             "no cut to a close-up. The person keeps exactly the same face, hair, skin and outfit as in the "
+             "starting picture. No subtitles, captions, words or any text appear on screen.")
+
+
+def _keep_framing(prompt: str) -> str:
+    return re.sub(r"\b(extreme |tight |medium |very )?close[- ]up( shot)?\b", "shot", prompt, flags=re.I)
 
 
 def _strip_audio(video: bytes) -> bytes:
@@ -195,9 +219,9 @@ def _voice_prompt(prompt: str, line: str, voice: str, product: bool = False) -> 
     clean = re.sub(r"[\"“][^\"”]*[\"”]", "", prompt)
     clean = re.sub(r"\b(says?|saying|said)\b([^.'\"]*?)'[^']*'", r"\1", clean)
     keep = [x for x in re.split(r"(?<=[.!?])\s+", clean.strip()) if not re.search(r"\b(says?|saying|said)\b", x)]
-    prompt = " ".join(keep) or prompt
+    prompt = _keep_framing(" ".join(keep) or prompt)
     return (
-        f"{prompt.rstrip(' .')}{SHARP}.{PRODUCT_STEADY if product else ''} {pron} speaks directly to the camera the whole time in {style} {who}'s "
+        f"{prompt.rstrip(' .')}{SHARP}.{PRODUCT_STEADY if product else ''}{SAME_LOOK} {pron} speaks directly to the camera the whole time in {style} {who}'s "
         f"voice, casual and excited like talking to a friend, saying: \"{line}\" {pron} says every word clearly "
         f"at an easy pace, finishes the whole sentence, then smiles at the camera. {poss.capitalize()} lips, jaw "
         f"and face move naturally in sync with every word. The audio is only {poss} clear, close phone-microphone "
@@ -875,12 +899,14 @@ class ScriptWriter:
             image=image, max_new_tokens=200, temperature=0.2,
         ).strip()
 
-    def _describe_person(self, image) -> str:
-        """One sentence on how the avatar looks, so every prompt shows the real person."""
+    def _describe_person(self, image, clothes: bool = True) -> str:
+        """One sentence on how the avatar looks, so every prompt shows the real person. Without clothes
+        when the product is an outfit she will wear (her own clothes must not leak into the prompts)."""
+        what = ("and clothing" if clothes else "but NOT their clothing or accessories")
         return self._chat(
             "You describe people in photos for video prompts. Be literal and specific.",
             "Describe the main person in this photo in one sentence: apparent gender, age group, skin tone, "
-            "hair color, length and style, and clothing. Do not guess ethnicity or anything you cannot see.",
+            f"hair color, length and style, {what}. Do not guess ethnicity or anything you cannot see.",
             image=image, max_new_tokens=120, temperature=0.2,
         ).strip()
 
@@ -1160,6 +1186,13 @@ class ScriptWriter:
                      "caption and first_frame must describe exactly this product with these colors and details. "
                      "Never call it anything else and never invent a different product."
                      if product_desc else "")
+        if _is_clothing(product_desc):
+            desc_line += (" THIS PRODUCT IS CLOTHING: in every scene and in first_frame the person is WEARING the "
+                          "whole outfit (every piece of it) in place of their own clothes. Never hold it, lift it, "
+                          "fold it or show it in the hands, even if the idea says to hold the product: instead "
+                          "they show it on the body (a small turn, smoothing the fabric, pointing at a detail). "
+                          "Never mention the person's own old clothes. Use the same camera framing in every "
+                          "scene (a medium-wide shot that shows the outfit), never a close-up.")
         person_line = (f"THE PERSON (from the customer's avatar photo): {person_desc} Every prompt and first_frame "
                        "must describe exactly this person (same skin tone, hair and look). The example's person, "
                        "product and room are only an illustration: never copy them."
@@ -1309,7 +1342,7 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                     from PIL import Image
 
                     face = Image.open(io.BytesIO(sb.storage.from_("media").download(avatar))).convert("RGB")
-                    person_desc = self._describe_person(face)
+                    person_desc = self._describe_person(face, clothes=not _is_clothing(product_desc))
                 except Exception as pe:  # noqa: BLE001
                     print(f"could not describe the avatar photo: {pe!r}", flush=True)
             script = self._write(project["title"], project.get("offer_description") or "", idea, subject, n,
@@ -1355,7 +1388,8 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                         "voice": voice,
                         "narrator": narrator,
                         "style": style,
-                        "holds_product": bool(product),
+                        "holds_product": bool(product) and not _is_clothing(product_desc),
+                        "wear": _is_clothing(product_desc),
                         # The last scene ends on the customer's real product photo with the call to action.
                         # UGC style ends on the creator holding the product, not a still photo card.
                         "end_card": (product if (product and not model_shot and i == len(script["scenes"]) - 1)
@@ -1762,7 +1796,7 @@ def start_scenes(rows: list[dict]):
     try:
         w, h = SIZES.get(first.get("aspect_ratio", "9:16"), SIZES["9:16"])
         png, instruction = _photo_request(sb, first["image_path"], first.get("avatar_path"),
-                                          first["model_shot"], w, h)
+                                          first["model_shot"], w, h, wear=bool(first.get("wear")))
         call = ImageEditor().edit.spawn(png, instruction, "", 0.0, w, h)
         try:
             edited = call.get(timeout=1200)
@@ -1800,7 +1834,7 @@ def make_scene(job_id: str):
             if inp.get("model_shot"):
                 # Put the product on a person first, then animate that photo.
                 photo_png, instruction = _photo_request(sb, inp["image_path"], inp.get("avatar_path"),
-                                                        inp["model_shot"], w, h)
+                                                        inp["model_shot"], w, h, wear=bool(inp.get("wear")))
                 _stage(sb, job_id, "making the model photo", t0)
                 try:
                     # Bounded so the animation and voice still fit in this job's time.
