@@ -65,7 +65,7 @@ export default async function ProjectPage({
       : "Putting your video together…";
   const lastIn = (lastScript?.input ?? {}) as ScriptIn;
   const lastIdea = lastIn.idea ?? project.offer_description ?? "";
-  const lastCount = String(lastIn.scene_count ?? 3);
+  const lastCount = String(lastIn.scene_count ?? 1);
   const lastModelShot = lastIn.model_shot ?? true;
   const lastVoice = lastIn.voice ?? "";
   const lastCta = lastIn.cta_line ?? DEFAULT_CTA;

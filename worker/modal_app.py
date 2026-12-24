@@ -1241,7 +1241,7 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                 sb.table("assets").select("storage_path").eq("project_id", project_id)
                 .eq("kind", "image").order("created_at").execute().data
             )
-            n = int(job["input"].get("scene_count", 3))
+            n = int(job["input"].get("scene_count", 1))
             inp = job["input"]
             idea = (inp.get("idea") or "").strip()
             product = inp.get("product_path")
