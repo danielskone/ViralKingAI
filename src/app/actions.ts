@@ -101,7 +101,7 @@ export async function startGeneration(formData: FormData) {
         narrator: formData.has("narrator") ? formData.get("narrator") === "on" : !!prevIn.narrator,
         style: formData.has("style") ? (formData.get("style") === "tv" ? "tv" : null) : (prevIn.style ?? null),
         ...(formData.has("resolution") ? renderOptionsFrom(formData)
-          : { resolution: prevIn.resolution ?? "1080p", enhance: prevIn.enhance ?? true, thinking: prevIn.thinking ?? "standard" }),
+          : { resolution: prevIn.resolution ?? "720p", enhance: prevIn.enhance ?? true, thinking: prevIn.thinking ?? "standard" }),
         ...(formData.has("caption_title")
           ? captionFrom(formData.get("caption_title"), formData.get("caption_sub"))
           : { caption_title: prevIn.caption_title ?? null, caption_sub: prevIn.caption_sub ?? null }),

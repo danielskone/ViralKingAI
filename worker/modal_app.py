@@ -88,8 +88,8 @@ SHARP = (", shot on an iPhone, natural daylight, realistic skin texture, sharp f
          "product, everything crisp and detailed, high resolution")
 # Final full video is upscaled to 1080p for posting.
 FULL_SIZES = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080)}
-# 2K and 4K: the same video upscaled (lanczos + sharpen) to 1440p or 2160p on the short side.
-UPSCALE = {"2k": 1440 / 1080, "4k": 2160 / 1080}
+# 720p: scaled down to 720 on the short side (TikTok UGC default). 2K and 4K: the same video upscaled (lanczos + sharpen) to 1440p or 2160p on the short side.
+UPSCALE = {"720p": 720 / 1080, "2k": 1440 / 1080, "4k": 2160 / 1080}
 
 app = modal.App(APP_NAME)
 models = modal.Volume.from_name("viralking-models", create_if_missing=True)
