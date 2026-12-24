@@ -254,7 +254,8 @@ export async function createMotion(formData: FormData) {
         headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
         body: JSON.stringify({
           project_id: project.id, owner_id: user.id, motion_path: motion.storage_path, photo_path: character.storage_path,
-          prompt, quality: formData.get("motion_quality") === "hd" ? "hd" : "fast", match, audio: formData.get("audio") !== "off",
+          prompt, quality: formData.get("motion_quality") === "hd" ? "hd" : "fast",
+          seconds: formData.get("motion_seconds") === "10" ? 10 : 5, match, audio: formData.get("audio") !== "off",
           recreate: formData.get("recreate") !== "off",
         }),
         cache: "no-store",

@@ -2359,7 +2359,7 @@ class MotionVideo:
         self.pipe.to("cuda")
         models.commit()
 
-    def _prepare(self, video_path: str, photo, area: int, match: str):
+    def _prepare(self, video_path: str, photo, area: int, match: str, seconds: float = MOTION_MAX_SECONDS):
         """Motion video -> (pose frames, face frames, character photo, w, h), the official way (no retarget)."""
         import cv2
         import numpy as np
@@ -2371,7 +2371,7 @@ class MotionVideo:
 
         vr = VideoReader(video_path)
         fps = vr.get_avg_fps() or MOTION_FPS
-        n = min(len(vr), int(MOTION_MAX_SECONDS * fps))
+        n = min(len(vr), int(min(seconds, MOTION_MAX_SECONDS) * fps))
         idxs = get_frame_indices(n, fps, max(1, int(n / fps * MOTION_FPS)), MOTION_FPS)
         idxs = [min(i, len(vr) - 1) for i in idxs]
         frames = vr.get_batch(idxs).asnumpy()
@@ -2392,7 +2392,7 @@ class MotionVideo:
 
     @modal.method()
     def animate(self, video: bytes, photo_bytes: bytes, prompt: str, quality: str, match: str,
-                job_id: str = "", t0: float = 0.0) -> bytes:
+                job_id: str = "", t0: float = 0.0, seconds: float = MOTION_MAX_SECONDS) -> bytes:
         import io
         import tempfile
 
@@ -2405,7 +2405,7 @@ class MotionVideo:
             if sb:
                 _stage(sb, job_id, "reading the moves", t0)
             poses, faces, ref, w, h = self._prepare(f"{d}/motion.mp4", Image.open(io.BytesIO(photo_bytes)),
-                                                    MOTION_AREA.get(quality, MOTION_AREA["fast"]), match)
+                                                    MOTION_AREA.get(quality, MOTION_AREA["fast"]), match, seconds)
             print(f"motion: {len(poses)} frames at {w}x{h}, {MOTION_STEPS} steps", flush=True)
             segs = max(1, -(-(len(poses) - 1) // 76))
 
@@ -2504,7 +2504,7 @@ def make_motion(job_id: str):
             except Exception as e:  # noqa: BLE001
                 print(f"recreate failed, using the photo as is: {e!r}", flush=True)
         clip = MotionVideo().animate.remote(motion, photo, inp.get("prompt") or "", inp.get("quality") or "fast",
-                                            match, job_id, t0)
+                                            match, job_id, t0, float(inp.get("seconds") or MOTION_MAX_SECONDS))
         with tempfile.TemporaryDirectory() as d:
             data = _finish_motion(clip, motion, bool(inp.get("audio", True)), d)
         path = f"{project['owner_id']}/{project_id}/generated/{job_id}-motion.mp4"
@@ -2681,6 +2681,7 @@ async def motion(request: Request):
         "owner_id": owner_id, "project_id": project_id, "job_type": "motion", "status": "queued",
         "input": {"motion_path": paths[0], "photo_path": paths[1], "prompt": str(body.get("prompt") or "")[:600],
                   "quality": "hd" if body.get("quality") == "hd" else "fast",
+                  "seconds": 10 if body.get("seconds") == 10 else 5,
                   "match": "image" if body.get("match") == "image" else "video",
                   "audio": bool(body.get("audio", True)), "recreate": bool(body.get("recreate", True))},
     }).execute().data[0]
