@@ -67,7 +67,7 @@ export const UGC_SCRIPTS: UgcScript[] = [
 
 /** Keep the on-screen caption short and plain. */
 export function captionFrom(title: FormDataEntryValue | null, sub: FormDataEntryValue | null) {
-  const t = String(title ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
-  const s = String(sub ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+  const t = String(title ?? "").replace(/\s+/g, " ").trim().slice(0, 110);
+  const s = String(sub ?? "").replace(/\s+/g, " ").trim().slice(0, 90);
   return t ? { caption_title: t, caption_sub: s || null } : { caption_title: null, caption_sub: null };
 }

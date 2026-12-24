@@ -587,10 +587,10 @@ export default function Composer({ products, avatars, userId, projects = [], mot
     else if (!voice) setVoice("af_heart");
   };
   const editCaption = () => {
-    const title = window.prompt("Words on screen (big line). Leave empty for no caption.", caption?.title ?? "Comment LINK");
+    const title = window.prompt("Words on screen (big line at the top, like a hook). Leave empty for no caption.", caption?.title ?? "Comment LINK");
     if (title === null) return;
     if (!title.trim()) return setCaption(null);
-    const sub = window.prompt("Small line under it (optional)", caption?.sub ?? "and I will DM you the link");
+    const sub = window.prompt("Small yellow line lower down, like a call to action (optional)", caption?.sub ?? "and I will DM you the link");
     setCaption({ title: title.trim(), sub: (sub ?? "").trim() });
   };
   const [pending, setPending] = useState(false);
