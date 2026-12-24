@@ -2850,6 +2850,42 @@ async def enhance(request: Request):
                                                     "tv" if body.get("style") == "tv" else "")
     return {"text": text or idea}
 
+EXPORT_SIZES = {"720p": (720, 1280), "1080p": (1080, 1920), "4k": (2160, 3840)}
+
+
+def _sized_path(path: str, res: str) -> str:
+    return path[:-4] + f"-{res}.mp4"
+
+
+@app.function(image=gpu_image, secrets=secrets, cpu=4, memory=8192, timeout=900)
+def export_size(path: str, res: str):
+    """Download step: re-renders a finished video at 720p, 1080p or 4K (CPU only, no GPU)."""
+    import subprocess
+    import tempfile
+
+    w, h = EXPORT_SIZES[res]
+    sb = _sb()
+    with tempfile.TemporaryDirectory() as d:
+        src, out = f"{d}/in.mp4", f"{d}/out.mp4"
+        open(src, "wb").write(sb.storage.from_("media").download(path))
+        vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+              f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1" + (",unsharp=5:5:0.6" if res == "4k" else ""))
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vf", vf, "-c:v", "libx264",
+                        "-preset", "veryfast" if res == "4k" else "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                        "-c:a", "copy", "-movflags", "+faststart", out], check=True)
+        sb.storage.from_("media").upload(_sized_path(path, res), open(out, "rb").read(),
+                                         {"content-type": "video/mp4", "upsert": "true"})
+
+
+def _resize_job(req: dict):
+    """The web app checked the signed-in user owns the video; start the size change."""
+    owner_id, path, res = str(req.get("owner_id", "")), str(req.get("path", "")), req.get("res")
+    if res not in EXPORT_SIZES or not path.startswith(f"{owner_id}/") or ".." in path or not path.endswith(".mp4"):
+        raise HTTPException(status_code=400, detail="bad export")
+    export_size.spawn(path, res)
+    return {"ok": True}
+
+
 def _studio_job(req: dict):
     """UGC Studio: the web app has checked the signed-in user owns the project and files (like the
     motion endpoint), so the job row is written here with the service key and started at once."""
@@ -2883,6 +2919,8 @@ async def submit(request: Request):
     if not hmac.compare_digest(auth.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="unauthorized")
     body = await request.json()
+    if isinstance(body.get("resize"), dict):
+        return _resize_job(body["resize"])
     if isinstance(body.get("studio"), dict):
         return _studio_job(body["studio"])
     job_id = str(body.get("job_id", ""))

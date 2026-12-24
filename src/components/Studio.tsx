@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { studioAnimate, studioPhotos } from "@/app/actions";
 import { CTAS, HOOKS, LENGTHS, MOTION_BASE, MOVES, SCENES, clipCost, photoPrompt } from "@/lib/studio";
 import { Check, Film, Sparkle, Upload } from "@/components/icons";
+import DownloadDialog from "@/components/DownloadDialog";
 
 type Item = { id: string; file_name: string | null; url?: string; thumb?: string };
 export type StudioJob = {
@@ -102,7 +103,7 @@ function Working({ label, stage }: { label: string; stage?: string }) {
 
 export default function Studio({ products, avatars, project, jobs, photos, video, error }: {
   products: Item[]; avatars: Item[]; project: { id: string; title: string } | null; jobs: StudioJob[];
-  photos: { id: string; url?: string }[]; video: { url?: string } | null; error?: string;
+  photos: { id: string; url?: string }[]; video: { url?: string; storage_path?: string } | null; error?: string;
 }) {
   const router = useRouter();
   const photoJob = jobs.find((j) => j.job_type === "photo");
@@ -124,6 +125,7 @@ export default function Studio({ products, avatars, project, jobs, photos, video
   const [extra, setExtra] = useState("");
   const [count, setCount] = useState(4);
   const [wear, setWear] = useState(true);
+  const [downloading, setDownloading] = useState(false);
   const scenePreset = SCENES.find((s) => s.id === scene)!;
 
   // Step 2 choices
@@ -287,7 +289,10 @@ export default function Studio({ products, avatars, project, jobs, photos, video
                 <div className="space-y-3">
                   <h3 className="font-display text-2xl font-bold">Your video is ready 🎉</h3>
                   <p className="text-sm text-muted">Download it and post it to TikTok. Turn on TikTok&apos;s &quot;AI-generated content&quot; label, then add the product link.</p>
-                  <a href={video.url} download="viralking-ugc.mp4" className="gold-bg inline-flex items-center gap-2 rounded-2xl px-5 py-3 font-semibold text-black">Download video</a>
+                  {video.storage_path
+                    ? <button type="button" onClick={() => setDownloading(true)} className="gold-bg inline-flex items-center gap-2 rounded-2xl px-5 py-3 font-semibold text-black">⬇ Download video</button>
+                    : <a href={video.url} download="viralking-ugc.mp4" className="gold-bg inline-flex items-center gap-2 rounded-2xl px-5 py-3 font-semibold text-black">Download video</a>}
+                  {downloading && video.storage_path && <DownloadDialog path={video.storage_path} onClose={() => setDownloading(false)} />}
                   <div className="flex gap-4 text-sm">
                     <Link href={`/projects/${project.id}/edit`} className="text-muted hover:text-gold">Fine-tune in the editor →</Link>
                   </div>

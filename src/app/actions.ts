@@ -597,3 +597,41 @@ export async function studioAnimate(formData: FormData) {
   revalidatePath(`/studio`);
   redirect(`/studio?project=${projectId}${failure ? `&error=${encodeURIComponent(failure)}` : ""}`);
 }
+
+const EXPORT_SIZES = ["720p", "1080p", "4k"] as const;
+
+/** UGC Studio download: a signed link to the video at the chosen size, or { pending } while it is made. */
+export async function studioDownload(path: string, res: string): Promise<{ url?: string; pending?: boolean; error?: string }> {
+  if (!(EXPORT_SIZES as readonly string[]).includes(res)) return { error: "Pick 720p, 1080p or 4K." };
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user || !path.startsWith(`${user.id}/`) || path.includes("..") || !path.endsWith(".mp4")) return { error: "Video not found." };
+  const sized = `${path.slice(0, -4)}-${res}.mp4`;
+  const name = `viralking-${res}.mp4`;
+  const { data } = await supabase.storage.from("media").createSignedUrl(sized, 3600, { download: name });
+  if (data?.signedUrl) return { url: data.signedUrl };
+  return { pending: true };
+}
+
+/** Starts making the chosen size (the worker writes it next to the original video). */
+export async function studioStartDownload(path: string, res: string): Promise<{ error?: string }> {
+  if (!(EXPORT_SIZES as readonly string[]).includes(res)) return { error: "Pick 720p, 1080p or 4K." };
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user || !path.startsWith(`${user.id}/`) || path.includes("..") || !path.endsWith(".mp4")) return { error: "Video not found." };
+  const url = process.env.WORKER_SUBMIT_URL;
+  const secret = process.env.WORKER_SHARED_SECRET;
+  if (!url || !secret) return { error: "The worker isn't connected yet." };
+  try {
+    const r = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ resize: { owner_id: user.id, path, res } }),
+      cache: "no-store",
+    });
+    if (r.status === 429) return { error: "Modal paused the worker (spend limit reached)." };
+    return r.ok ? {} : { error: `The worker refused the export (${r.status}).` };
+  } catch (e) {
+    return { error: `Could not reach the worker: ${(e as Error).message}` };
+  }
+}
