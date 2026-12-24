@@ -4,8 +4,9 @@ export type Preset = { id: string; label: string; emoji: string; prompt: string 
 
 const PHOTO_BASE =
   "Make it a candid, believable phone photo, like a real TikTok try-on, with natural fabric texture, realistic " +
-  "proportions and soft natural light, not a glossy fashion campaign. If the product is clothing she wears it; " +
-  "otherwise she holds it naturally. ";
+  "proportions and soft natural light, not a glossy fashion campaign. ";
+const WEAR = "She is WEARING the complete outfit from the product photo (her own clothes are fully replaced). ";
+const HOLD = "She holds the product naturally, its front facing the camera. ";
 
 export const SCENES: Preset[] = [
   { id: "fitting", label: "Fitting room", emoji: "🪞", prompt: "Full-body mirror selfie in a clean, upscale mall fitting room with a beige curtain, a wooden bench, clothes on hooks and soft fitting-room light. She holds her phone up beside her face and the whole outfit shows in the mirror." },
@@ -56,4 +57,5 @@ export const LENGTHS = [5, 8, 10] as const;
 export const PHOTO_COST = 0.03;
 export const clipCost = (seconds: number) => (seconds <= 5 ? 0.15 : seconds <= 8 ? 0.22 : 0.3);
 
-export const photoPrompt = (scene: Preset, extra: string) => PHOTO_BASE + scene.prompt + (extra.trim() ? " " + extra.trim() : "");
+export const photoPrompt = (scene: Preset, extra: string, wear = true) =>
+  PHOTO_BASE + (wear ? WEAR : HOLD) + scene.prompt + (extra.trim() ? " " + extra.trim() : "");

@@ -567,7 +567,8 @@ export async function studioPhotos(formData: FormData) {
   if (error) throw new Error(error.message);
   const failure = await submitStudioJob({
     project_id: project.id, owner_id: user.id, job_type: "photo",
-    input: { product_path: product?.storage_path ?? null, avatar_path: avatar?.storage_path ?? null, prompt, count },
+    input: { product_path: product?.storage_path ?? null, avatar_path: avatar?.storage_path ?? null, prompt, count,
+             wear: formData.get("wear") === "on" },
   });
   if (failure) await supabase.from("projects").update({ status: "failed" }).eq("id", project.id);
   revalidatePath("/dashboard");

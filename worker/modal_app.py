@@ -1708,7 +1708,21 @@ def _png(img) -> bytes:
     return buf.getvalue()
 
 
-def _two_image_instruction(instruction: str) -> str:
+TRY_ON = (
+    "Virtual try-on. Picture 1 shows the person; use ONLY their face, hair, skin tone and body shape. Picture 2 shows "
+    "the clothing to wear; use ONLY the clothes from it (every piece: the top AND the pants or skirt of a set), never "
+    "the face, hair or body of anyone in it. Make one new photorealistic photo of the person from picture 1 now "
+    "WEARING the complete outfit from picture 2: their original clothes from picture 1 are completely gone and "
+    "replaced, none of them remain (no old dress, top, belt or colors showing). The outfit keeps its exact color, "
+    "fabric, texture, cut, length and fit from picture 2. Nobody holds the clothes up, folds them or carries them on "
+    "a hanger: they are worn on the body. Show the whole body from head to shoes so the full outfit is visible, the "
+    "face fully inside the picture with space above the hair. The face appears only once. No split screen, no collage. "
+)
+
+
+def _two_image_instruction(instruction: str, wear: bool = False) -> str:
+    if wear:
+        return TRY_ON + instruction
     return (
         "Make one photorealistic photo of the person from the first image holding or wearing the exact product "
         "from the second image (if it is worn on the body, like a neck massager, it sits where it is really "
@@ -1725,7 +1739,8 @@ def _two_image_instruction(instruction: str) -> str:
     )
 
 
-def _photo_request(sb, product_path: str, avatar_path: str | None, instruction: str, w: int, h: int):
+def _photo_request(sb, product_path: str, avatar_path: str | None, instruction: str, w: int, h: int,
+                   wear: bool = False):
     """The pictures and instruction for the 'person holding the product' photo: the avatar and
     the product as two separate pictures (the 2511 edit model reads both), or the product alone."""
     from PIL import Image
@@ -1734,7 +1749,7 @@ def _photo_request(sb, product_path: str, avatar_path: str | None, instruction: 
     if avatar_path:
         face = Image.open(io.BytesIO(sb.storage.from_("media").download(avatar_path))).convert("RGB")
         product = Image.open(io.BytesIO(raw)).convert("RGB")
-        return [_png(face), _png(product)], _two_image_instruction(instruction)
+        return [_png(face), _png(product)], _two_image_instruction(instruction, wear)
     return [_png(_fit(Image.open(io.BytesIO(raw)), w, h))], instruction
 
 
@@ -2527,7 +2542,8 @@ def make_photos(job_id: str):
     try:
         w, h = SIZES["9:16"]
         if inp.get("product_path"):
-            pngs, instruction = _photo_request(sb, inp["product_path"], inp.get("avatar_path"), inp.get("prompt") or "", w, h)
+            pngs, instruction = _photo_request(sb, inp["product_path"], inp.get("avatar_path"), inp.get("prompt") or "", w, h,
+                                              wear=bool(inp.get("wear")))
         else:  # avatar only: put the person in the scene
             from PIL import Image
             face = Image.open(io.BytesIO(sb.storage.from_("media").download(inp["avatar_path"]))).convert("RGB")

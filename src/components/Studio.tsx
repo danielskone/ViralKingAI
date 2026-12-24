@@ -115,12 +115,15 @@ export default function Studio({ products, avatars, project, jobs, photos, video
   }, [working, router]);
 
   // Step 1 choices
-  const trinity = avatars.find((a) => /trinity/i.test(a.file_name ?? "") && !/face/i.test(a.file_name ?? ""));
+  // A face close-up works best for try-ons: there are no old clothes for the photo model to keep.
+  const trinity = avatars.find((a) => /trinity/i.test(a.file_name ?? "") && /face/i.test(a.file_name ?? ""))
+    ?? avatars.find((a) => /trinity/i.test(a.file_name ?? ""));
   const [product, setProduct] = useState(products[0]?.id ?? "");
   const [avatar, setAvatar] = useState(trinity?.id ?? avatars[0]?.id ?? "");
   const [scene, setScene] = useState(SCENES[0].id);
   const [extra, setExtra] = useState("");
   const [count, setCount] = useState(4);
+  const [wear, setWear] = useState(true);
   const scenePreset = SCENES.find((s) => s.id === scene)!;
 
   // Step 2 choices
@@ -154,11 +157,22 @@ export default function Studio({ products, avatars, project, jobs, photos, video
             <input type="hidden" name="product_id" value={product} />
             <input type="hidden" name="avatar_id" value={avatar} />
             <input type="hidden" name="count" value={count} />
-            <input type="hidden" name="prompt" value={photoPrompt(scenePreset, extra)} />
+            <input type="hidden" name="prompt" value={photoPrompt(scenePreset, extra, wear)} />
+            <input type="hidden" name="wear" value={wear && product ? "on" : ""} />
             <div className="grid gap-6 md:grid-cols-2">
               <Picker title="1. Your product" items={products} value={product} onChange={setProduct} optional />
               <Picker title="2. Your creator" items={avatars} value={avatar} onChange={setAvatar} optional />
             </div>
+            {product && (
+              <div>
+                <p className="mb-2 text-sm font-semibold">Is it clothing?</p>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => setWear(true)} className={"chip" + (wear ? " chip-on" : "")}>👗 She wears it</button>
+                  <button type="button" onClick={() => setWear(false)} className={"chip" + (!wear ? " chip-on" : "")}>🛍️ She holds it</button>
+                </div>
+                {wear && <p className="mt-2 text-xs text-muted">Tip: a face close-up of your creator (like Trinity Face) gives the cleanest outfit swap.</p>}
+              </div>
+            )}
             <div>
               <p className="mb-2 text-sm font-semibold">3. Where is she?</p>
               <Chips items={SCENES} value={scene} onChange={setScene} />
