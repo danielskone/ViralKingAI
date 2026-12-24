@@ -143,6 +143,7 @@ async function submitToWorker(jobId: string): Promise<string | null> {
       body: JSON.stringify({ job_id: jobId }),
       cache: "no-store",
     });
+    if (res.status === 429) return "Modal paused the GPU worker (spend limit reached). Raise the limit at modal.com/settings/usage, then press Generate again.";
     return res.ok ? null : `GPU worker refused the job (${res.status}).`;
   } catch (e) {
     return `Could not reach the GPU worker: ${(e as Error).message}`;
@@ -253,13 +254,15 @@ export async function createMotion(formData: FormData) {
         headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
         body: JSON.stringify({
           project_id: project.id, owner_id: user.id, motion_path: motion.storage_path, photo_path: character.storage_path,
-          prompt, quality: formData.get("motion_quality") === "hd" ? "hd" : "fast", match, audio: formData.get("audio") !== "off",
+          prompt, quality: formData.get("motion_quality") === "hd" ? "hd" : "fast",
+          seconds: formData.get("motion_seconds") === "10" ? 10 : 5, match, audio: formData.get("audio") !== "off",
           recreate: formData.get("recreate") !== "off",
         }),
         cache: "no-store",
         signal: AbortSignal.timeout(60_000),
       });
-      if (!res.ok) failure = `Motion control didn't start (error ${res.status}). Try again.`;
+      if (res.status === 429) failure = "Modal paused the GPU worker (spend limit reached). Raise the limit at modal.com/settings/usage, then try again.";
+      else if (!res.ok) failure = `Motion control didn't start (error ${res.status}). Try again.`;
     } catch {
       failure = "Motion control didn't start. Try again in a moment.";
     }

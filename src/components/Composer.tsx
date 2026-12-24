@@ -19,9 +19,18 @@ const MODES: { value: Mode; label: string; hint: string }[] = [
   { value: "motion", label: "Motion control", hint: "Your character copies the moves of a video" },
 ];
 const MOTION_QUALITY = [
-  { value: "fast", label: "Fast · 480p", hint: "About 6 minutes for 5 seconds, saved at 1080p" },
+  { value: "fast", label: "Fast · 480p", hint: "Saved at 1080p. The cheapest" },
   { value: "hd", label: "HD · 720p", hint: "Sharper, about twice as long and twice the cost" },
 ];
+const MOTION_LENGTH = [
+  { value: "5", label: "5 seconds", hint: "About 6 minutes, about $0.50 of GPU time" },
+  { value: "10", label: "10 seconds", hint: "About 15 minutes, about $1 of GPU time" },
+];
+/** Rough GPU cost of one motion clip, from measured runs on an H100 (recreate photo included). */
+function motionCost(seconds: string, quality: string) {
+  const base = seconds === "10" ? 1 : 0.5;
+  return (quality === "hd" ? base * 2 : base).toFixed(2);
+}
 const MATCH = [
   { value: "video", label: "Matches video", hint: "The clip takes the motion video's shape and framing" },
   { value: "image", label: "Matches image", hint: "The clip keeps your photo's shape and framing" },
@@ -131,6 +140,7 @@ function MotionComposer({ avatars, motions, userId, onMode }: { avatars: Item[];
   const [aspect, setAspect] = useState<"9:16" | "16:9" | "1:1">("9:16");
   const [audio, setAudio] = useState(true);
   const [quality, setQuality] = useState("fast");
+  const [seconds, setSeconds] = useState("5");
   const [match, setMatch] = useState("video");
   const [recreate, setRecreate] = useState(true);
   const [pending, setPending] = useState(false);
@@ -143,6 +153,7 @@ function MotionComposer({ avatars, motions, userId, onMode }: { avatars: Item[];
       <input type="hidden" name="aspect_ratio" value={aspect} />
       <input type="hidden" name="audio" value={audio ? "on" : "off"} />
       <input type="hidden" name="motion_quality" value={quality} />
+      <input type="hidden" name="motion_seconds" value={seconds} />
       <input type="hidden" name="match" value={recreate ? "video" : match} />
       <input type="hidden" name="recreate" value={recreate ? "on" : "off"} />
       <textarea name="idea" value={idea} onChange={(e) => setIdea(e.target.value)} rows={3} maxLength={600}
@@ -157,6 +168,7 @@ function MotionComposer({ avatars, motions, userId, onMode }: { avatars: Item[];
           {audio ? <Check className="h-4 w-4" /> : <Mic className="h-4 w-4" />} Audio
         </button>
         <Dropdown icon={<Sparkle className="h-4 w-4" />} label="Quality" options={MOTION_QUALITY} value={quality} onChange={setQuality} />
+        <Dropdown icon={<Film className="h-4 w-4" />} label="Length" options={MOTION_LENGTH} value={seconds} onChange={setSeconds} />
         <button type="button" onClick={() => setRecreate(!recreate)}
           title="First puts your character into the motion video's first frame (same pose, framing and background, your character's face and outfit), so the moves line up. Best results."
           className={"chip" + (recreate ? " chip-on" : "")}>
@@ -164,13 +176,14 @@ function MotionComposer({ avatars, motions, userId, onMode }: { avatars: Item[];
         </button>
         {!recreate && <Dropdown icon={<User className="h-4 w-4" />} label="Character orientation" options={MATCH} value={match} onChange={setMatch} />}
         {!recreate && match === "image" && <Dropdown icon={<Ratio className="h-4 w-4" />} label="Format" options={FORMATS} value={aspect} onChange={setAspect} />}
+        <span className="ml-auto text-xs text-muted" title="Estimated Modal GPU cost for this clip">≈ ${motionCost(seconds, quality)}</span>
         <button disabled={pending} title="Generate"
-          className={"gold-bg ml-auto flex h-11 w-11 items-center justify-center rounded-full text-black transition hover:brightness-110 disabled:opacity-40" + (ready ? "" : " opacity-60")}>
+          className={"gold-bg flex h-11 w-11 items-center justify-center rounded-full text-black transition hover:brightness-110 disabled:opacity-40" + (ready ? "" : " opacity-60")}>
           {pending ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-black/30 border-t-black" /> : <Arrow />}
         </button>
       </div>
       <p className="mt-3 border-t border-border pt-3 text-xs text-muted">
-        Your character copies the body, hand and face moves of the motion video. Clips up to 10 seconds. A 5 second clip takes about 6 minutes.
+        Your character copies the body, hand and face moves of the motion video. Uses the first {seconds} seconds of the motion video. A 5 second clip takes about 6 minutes.
       </p>
     </form>
   );
