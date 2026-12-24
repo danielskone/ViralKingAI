@@ -143,6 +143,7 @@ async function submitToWorker(jobId: string): Promise<string | null> {
       body: JSON.stringify({ job_id: jobId }),
       cache: "no-store",
     });
+    if (res.status === 429) return "Modal paused the GPU worker (spend limit reached). Raise the limit at modal.com/settings/usage, then press Generate again.";
     return res.ok ? null : `GPU worker refused the job (${res.status}).`;
   } catch (e) {
     return `Could not reach the GPU worker: ${(e as Error).message}`;
@@ -259,7 +260,8 @@ export async function createMotion(formData: FormData) {
         cache: "no-store",
         signal: AbortSignal.timeout(60_000),
       });
-      if (!res.ok) failure = `Motion control didn't start (error ${res.status}). Try again.`;
+      if (res.status === 429) failure = "Modal paused the GPU worker (spend limit reached). Raise the limit at modal.com/settings/usage, then try again.";
+      else if (!res.ok) failure = `Motion control didn't start (error ${res.status}). Try again.`;
     } catch {
       failure = "Motion control didn't start. Try again in a moment.";
     }
