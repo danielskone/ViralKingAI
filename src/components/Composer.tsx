@@ -248,8 +248,23 @@ function Picker({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const chosen = items.find((i) => i.id === value);
+
+  // Upload tile and drag-and-drop share this: every image is added, the last one is picked.
+  async function addFiles(files: File[]) {
+    const images = files.filter((f) => f.type.startsWith("image/") || /\.(heic|heif|jpe?g|png|webp)$/i.test(f.name));
+    if (!images.length) return alert("Drop a photo (JPG, PNG, WebP or HEIC).");
+    setBusy(true);
+    try {
+      let id: string | null = null;
+      for (const f of images) id = await uploadToLibrary(f, userId, kind);
+      if (id) onChange(id);
+      router.refresh();
+    } catch (x) { alert((x as Error).message); }
+    setBusy(false);
+  }
 
   useEffect(() => {
     const close = (e: MouseEvent | TouchEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
@@ -273,7 +288,16 @@ function Picker({
         {chosen ? (chosen.file_name ?? label).replace(/\.[a-z0-9]+$/i, "").slice(0, 18) : label}
       </button>
       {open && (
-        <div className="fixed inset-x-3 bottom-3 z-50 rounded-2xl border border-gold/30 bg-panel p-3 shadow-2xl shadow-black/60 sm:absolute sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-2 sm:w-[22rem]">
+        <div
+          onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
+          onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
+          onDrop={(e) => { e.preventDefault(); setDragging(false); if (!busy) addFiles(Array.from(e.dataTransfer.files)); }}
+          className={"fixed inset-x-3 bottom-3 z-50 rounded-2xl border bg-panel p-3 shadow-2xl shadow-black/60 sm:absolute sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-2 sm:w-[22rem] " + (dragging ? "border-gold ring-2 ring-gold/60" : "border-gold/30")}>
+          {dragging && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-2xl bg-black/75 text-sm font-semibold text-gold">
+              <Plus className="h-6 w-6" /> Drop photos to add them
+            </div>
+          )}
           <div className="mb-2 flex items-center justify-between">
             <p className="eyebrow">Choose {label.toLowerCase()}</p>
             {value && <button type="button" className="text-xs text-muted hover:text-foreground" onClick={() => { onChange(null); setOpen(false); }}>Clear</button>}
@@ -287,18 +311,12 @@ function Picker({
             <label className="relative flex h-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-border pb-[100%] text-xs text-muted hover:border-gold/60 hover:text-foreground">
               <span className="absolute inset-0 flex flex-col items-center justify-center gap-1">
               <Plus className="h-4 w-4" />{busy ? "Uploading…" : "Upload"}
+              {!busy && <span className="hidden text-[10px] text-muted sm:block">or drag photos here</span>}
               </span>
-              <input type="file" accept="image/*" className="hidden" disabled={busy} onChange={async (e) => {
-                const f = e.target.files?.[0];
+              <input type="file" accept="image/*" multiple className="hidden" disabled={busy} onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
                 e.target.value = "";
-                if (!f) return;
-                setBusy(true);
-                try {
-                  const id = await uploadToLibrary(f, userId, kind);
-                  onChange(id);
-                  router.refresh();
-                } catch (x) { alert((x as Error).message); }
-                setBusy(false);
+                if (files.length) addFiles(files);
               }} />
             </label>
             {items.map((i) => (
