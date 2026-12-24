@@ -56,7 +56,7 @@ export async function signOut() {
 
 export async function startGeneration(formData: FormData) {
   const projectId = String(formData.get("project_id"));
-  const sceneCount = Math.min(Math.max(Number(formData.get("scene_count") ?? 3), 1), 5);
+  const sceneCount = Math.min(Math.max(Number(formData.get("scene_count") ?? 1), 1), 5);
   const idea = String(formData.get("idea") ?? "").trim().slice(0, 3000);
   const supabase = await createClient();
 
@@ -155,7 +155,7 @@ export async function createAndGenerate(formData: FormData) {
   // An empty idea is fine: the AI script writer then picks a strong concept for the product/avatar.
   const idea = String(formData.get("idea") ?? "").trim().slice(0, 3000);
   const aspect = ["9:16", "16:9", "1:1"].includes(String(formData.get("aspect_ratio"))) ? String(formData.get("aspect_ratio")) : "9:16";
-  const sceneCount = Math.min(Math.max(Number(formData.get("scene_count") ?? 3), 1), 5);
+  const sceneCount = Math.min(Math.max(Number(formData.get("scene_count") ?? 1), 1), 5);
   const productId = String(formData.get("product_id") ?? "") || null;
   const avatarId = String(formData.get("avatar_id") ?? "") || null;
   const supabase = await createClient();
