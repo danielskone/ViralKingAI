@@ -1411,7 +1411,8 @@ class ImageEditor:
             print(f"fast photo LoRA not loaded, using {EDIT_STEPS} steps: {le!r}", flush=True)
 
     @modal.method()
-    def edit(self, images, prompt: str, job_id: str = "", t0: float = 0.0, w: int = 0, h: int = 0) -> bytes:
+    def edit(self, images, prompt: str, job_id: str = "", t0: float = 0.0, w: int = 0, h: int = 0,
+             seed: int = 0) -> bytes:
         """Make the 'person holding the product' photo. `images` is one PNG, or a list of PNGs
         (the avatar first, then the product). The output is w x h when given."""
         import torch
@@ -1441,7 +1442,7 @@ class ImageEditor:
         out = self.pipe(
             image=imgs if len(imgs) > 1 else imgs[0], prompt=prompt, negative_prompt=" ",
             true_cfg_scale=self.cfg, num_inference_steps=steps, width=w // 16 * 16, height=h // 16 * 16,
-            generator=torch.Generator("cuda").manual_seed(0), callback_on_step_end=tick,
+            generator=torch.Generator("cuda").manual_seed(seed), callback_on_step_end=tick,
         ).images[0]
         report("model photo: done")
         buf = io.BytesIO()
@@ -2508,6 +2509,95 @@ def _finish_motion(clip: bytes, motion: bytes, audio: bool, d: str) -> bytes:
     return open(f"{d}/final.mp4", "rb").read()
 
 
+# --------------------------------------------------------------------------- UGC Studio
+# A step-by-step flow: make a few photo options of the avatar wearing or holding the product in a
+# scene, the user picks one, then that photo is animated into one short silent clip with text on it.
+STUDIO_SECONDS = (5, 8, 10)
+
+
+@app.function(image=gpu_image, secrets=secrets, timeout=1800)
+def make_photos(job_id: str):
+    """Studio step 1, job input {product_path, avatar_path, prompt, count}. Saves each photo as an
+    "image" asset of the project and lists them in the job output as they come in."""
+    sb = _sb()
+    job = sb.table("generation_jobs").select("*").eq("id", job_id).single().execute().data
+    inp, t0, project_id = job.get("input") or {}, time.time(), job["project_id"]
+    if not _claim(sb, job_id):
+        return
+    try:
+        w, h = SIZES["9:16"]
+        if inp.get("product_path"):
+            pngs, instruction = _photo_request(sb, inp["product_path"], inp.get("avatar_path"), inp.get("prompt") or "", w, h)
+        else:  # avatar only: put the person in the scene
+            from PIL import Image
+            face = Image.open(io.BytesIO(sb.storage.from_("media").download(inp["avatar_path"]))).convert("RGB")
+            pngs = [_png(face)]
+            instruction = ("Make one photorealistic photo of this exact person (same face, hair, skin tone and body). "
+                           + (inp.get("prompt") or ""))
+        n = max(1, min(4, int(inp.get("count") or 4)))
+        photos = []
+        for i in range(n):
+            sb.table("generation_jobs").update({"output": {"stage": f"making photo {i + 1} of {n}", "photos": photos,
+                                                           "seconds": round(time.time() - t0)}}).eq("id", job_id).execute()
+            # Back-to-back calls reuse the warm GPU, so only the first photo pays for loading the model.
+            png = ImageEditor().edit.remote(pngs, instruction, "", 0.0, w, h, seed=i)
+            path = f"{job['owner_id']}/{project_id}/generated/{job_id}-photo{i + 1}.png"
+            sb.storage.from_("media").upload(path, png, {"content-type": "image/png", "upsert": "true"})
+            asset = sb.table("assets").insert({
+                "owner_id": job["owner_id"], "project_id": project_id, "kind": "image", "storage_path": path,
+                "file_name": f"Photo {i + 1}.png", "mime_type": "image/png", "size_bytes": len(png),
+            }).execute().data[0]
+            photos.append({"asset_id": asset["id"], "storage_path": path})
+        _finish(sb, job_id, output={"photos": photos}, gpu_seconds=round(time.time() - t0, 1))
+        sb.table("projects").update({"status": "draft"}).eq("id", project_id).execute()
+    except Exception as e:  # noqa: BLE001
+        print(f"photos failed: {e!r}", flush=True)
+        _finish(sb, job_id, error=e, gpu_seconds=round(time.time() - t0, 1))
+        sb.table("projects").update({"status": "failed"}).eq("id", project_id).execute()
+
+
+@app.function(image=gpu_image, secrets=secrets, timeout=VIDEO_TIMEOUT)
+def make_clip(job_id: str):
+    """Studio step 2, job input {image_path, prompt, seconds, resolution, caption_title, caption_sub}.
+    Animates the picked photo into one silent clip and saves it as the project's full video."""
+    sb = _sb()
+    job = sb.table("generation_jobs").select("*").eq("id", job_id).single().execute().data
+    inp, t0, project_id = job.get("input") or {}, time.time(), job["project_id"]
+    if not _claim(sb, job_id):
+        return
+    try:
+        _stage(sb, job_id, "animating the photo", t0)
+        png = sb.storage.from_("media").download(inp["image_path"])
+        w, h = SIZES["9:16"]
+        seconds = int(inp.get("seconds") or 5)
+        seconds = seconds if seconds in STUDIO_SECONDS else 5
+        clip = VoiceVideo().render.remote(_silent_prompt(inp.get("prompt") or ""), w, h, png,
+                                          num_frames=seconds * FPS + 1)
+        data = _strip_audio(clip)
+        _stage(sb, job_id, "adding the text", t0)
+        fw, fh = FULL_SIZES["9:16"]
+        k = UPSCALE.get(inp.get("resolution") or "", 1.0)
+        fw, fh = int(round(fw * k / 2)) * 2, int(round(fh * k / 2)) * 2
+        data = _join_clips([data], fw, fh)
+        if (inp.get("caption_title") or "").strip():
+            try:
+                data = _burn_caption(data, inp["caption_title"], inp.get("caption_sub") or "", fw, fh)
+            except Exception as ce:  # noqa: BLE001
+                print(f"on-screen text failed, keeping the video without it: {ce!r}", flush=True)
+        path = f"{job['owner_id']}/{project_id}/generated/{job_id}-full.mp4"
+        sb.storage.from_("media").upload(path, data, {"content-type": "video/mp4", "upsert": "true"})
+        row = {"owner_id": job["owner_id"], "project_id": project_id, "storage_path": path,
+               "mime_type": "video/mp4", "size_bytes": len(data)}
+        sb.table("assets").insert({**row, "kind": "generated_clip", "file_name": "Studio clip.mp4"}).execute()
+        asset = sb.table("assets").insert({**row, "kind": "export", "file_name": "Full video.mp4"}).execute().data[0]
+        _finish(sb, job_id, output={"asset_id": asset["id"], "storage_path": path}, gpu_seconds=round(time.time() - t0, 1))
+        sb.table("projects").update({"status": "ready"}).eq("id", project_id).execute()
+    except Exception as e:  # noqa: BLE001
+        print(f"clip failed: {e!r}", flush=True)
+        _finish(sb, job_id, error=e, gpu_seconds=round(time.time() - t0, 1))
+        sb.table("projects").update({"status": "failed"}).eq("id", project_id).execute()
+
+
 @app.function(image=gpu_image, secrets=secrets, cpu=2, memory=4096, timeout=VIDEO_TIMEOUT)
 def make_motion(job_id: str):
     """Motion control job: input {motion_path, photo_path, prompt, quality, match, audio}."""
@@ -2767,6 +2857,10 @@ async def submit(request: Request):
         ScriptWriter().run.spawn(job_id)
     elif job.data["job_type"] == "video":
         make_scene.spawn(job_id)
+    elif job.data["job_type"] == "photo":
+        make_photos.spawn(job_id)
+    elif job.data["job_type"] == "clip":
+        make_clip.spawn(job_id)
     else:
         raise HTTPException(status_code=400, detail="unsupported job type")
     return {"ok": True}

@@ -523,3 +523,67 @@ export async function exportEdit(projectId: string, items: EditItem[]): Promise<
   revalidatePath(`/projects/${projectId}`);
   return { ok: true };
 }
+
+/** UGC Studio step 1: a new project and a few photo options of the avatar with the product. */
+export async function studioPhotos(formData: FormData) {
+  const productId = String(formData.get("product_id") ?? "") || null;
+  const avatarId = String(formData.get("avatar_id") ?? "") || null;
+  const prompt = String(formData.get("prompt") ?? "").trim().slice(0, 2500);
+  const count = Math.min(Math.max(Number(formData.get("count") ?? 4), 1), 4);
+  if (!productId && !avatarId) redirect("/studio?error=" + encodeURIComponent("Pick a product or an avatar first."));
+  const supabase = await createClient();
+  const ids = [productId, avatarId].filter(Boolean) as string[];
+  // RLS limits this to the caller's own library.
+  const { data: picks } = await supabase.from("assets").select("id, storage_path, file_name").in("id", ids);
+  const product = picks?.find((p) => p.id === productId);
+  const avatar = picks?.find((p) => p.id === avatarId);
+  const name = (product?.file_name ?? avatar?.file_name ?? "UGC").replace(/\.[a-z0-9]+$/i, "").slice(0, 60);
+  const { data: project, error } = await supabase
+    .from("projects")
+    .insert({ title: `Studio: ${name}`, offer_description: prompt || null, aspect_ratio: "9:16", status: "generating" })
+    .select("id")
+    .single();
+  if (error) throw new Error(error.message);
+  const { data: job, error: jobErr } = await supabase
+    .from("generation_jobs")
+    .insert({
+      project_id: project.id,
+      job_type: "photo",
+      input: { product_path: product?.storage_path ?? null, avatar_path: avatar?.storage_path ?? null, prompt, count },
+    })
+    .select("id")
+    .single();
+  if (jobErr) throw new Error(jobErr.message);
+  const failure = await submitToWorker(job.id);
+  if (failure) await supabase.from("projects").update({ status: "failed" }).eq("id", project.id);
+  revalidatePath("/dashboard");
+  redirect(`/studio?project=${project.id}${failure ? `&error=${encodeURIComponent(failure)}` : ""}`);
+}
+
+/** UGC Studio step 2: animate the picked photo into one short silent clip with text on it. */
+export async function studioAnimate(formData: FormData) {
+  const projectId = String(formData.get("project_id") ?? "");
+  const imageId = String(formData.get("image_id") ?? "");
+  const prompt = String(formData.get("prompt") ?? "").trim().slice(0, 2500);
+  const seconds = [5, 8, 10].includes(Number(formData.get("seconds"))) ? Number(formData.get("seconds")) : 5;
+  const supabase = await createClient();
+  // RLS: the photo must be one of the caller's own, in this project.
+  const { data: photo } = await supabase.from("assets").select("id, storage_path, project_id").eq("id", imageId).maybeSingle();
+  if (!photo || photo.project_id !== projectId) redirect(`/studio?project=${projectId}&error=${encodeURIComponent("Pick one of the photos first.")}`);
+  await supabase.from("projects").update({ status: "generating" }).eq("id", projectId);
+  const { data: job, error } = await supabase
+    .from("generation_jobs")
+    .insert({
+      project_id: projectId,
+      job_type: "clip",
+      input: { image_path: photo.storage_path, image_id: photo.id, prompt, seconds, ...renderOptionsFrom(formData),
+               ...captionFrom(formData.get("caption_title"), formData.get("caption_sub")) },
+    })
+    .select("id")
+    .single();
+  if (error) throw new Error(error.message);
+  const failure = await submitToWorker(job.id);
+  if (failure) await supabase.from("projects").update({ status: "failed" }).eq("id", projectId);
+  revalidatePath(`/studio`);
+  redirect(`/studio?project=${projectId}${failure ? `&error=${encodeURIComponent(failure)}` : ""}`);
+}
