@@ -283,29 +283,61 @@ def _settle_project(sb, project_id: str):
 CAPTION_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 
+def _caption_lines(text: str, size: int, max_w: int, max_lines: int) -> list[str]:
+    """Word-wrap a caption so every line fits max_w pixels at this font size."""
+    try:
+        from PIL import ImageFont
+        font = ImageFont.truetype(CAPTION_FONT, size)
+        width = lambda t: font.getlength(t)  # noqa: E731
+    except Exception:  # noqa: BLE001
+        width = lambda t: len(t) * size * 0.62  # noqa: E731
+    lines: list[str] = []
+    for word in text.split():
+        if lines and width(lines[-1] + " " + word) <= max_w:
+            lines[-1] += " " + word
+        else:
+            lines.append(word)
+    return lines[:max_lines]
+
+
+def _plain_caption(text: str) -> str:
+    """The caption font has no emoji, so drop them (they would show as empty boxes)."""
+    import re
+    text = re.sub(r"[\U00010000-\U0010FFFF\u2600-\u27BF\uFE0F\u200D]", "", text or "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def _burn_caption(video: bytes, title: str, sub: str, w: int, h: int) -> bytes:
-    """Burn a call-to-action caption onto the whole video, like Daniel's reference ad: a dark
-    see-through box a little below the face, a big white title ("Comment FAIRY") and a smaller
-    yellow line under it ("and I will DM you the link")."""
+    """Burn TikTok-style text onto the whole video: the big line (a hook such as "Girl, why are we
+    not talking about this outfit?!") in bold white with a black outline near the top, wrapped to
+    fit, and the small line (the call to action) in yellow lower down. Both stay clear of TikTok's
+    own buttons on the right and its caption area at the bottom."""
     import subprocess
     import tempfile
 
-    title, sub = title.strip()[:40], sub.strip()[:60]
-    big, small = int(h * 0.044), int(h * 0.025)
-    box_y = int(h * 0.665)
-    box_h = int(big * 1.35 + (small * 1.6 if sub else 0) + h * 0.012)
+    title, sub = _plain_caption(title)[:110], _plain_caption(sub)[:90]
+    big, small = int(h * 0.036), int(h * 0.028)
+    max_w = int(w * 0.78)
+    t_lines = _caption_lines(title, big, max_w, 4)
+    s_lines = _caption_lines(sub, small, max_w, 3) if sub else []
     with tempfile.TemporaryDirectory() as d:
         src, out = f"{d}/in.mp4", f"{d}/out.mp4"
         open(src, "wb").write(video)
-        open(f"{d}/t.txt", "w").write(title)
-        open(f"{d}/s.txt", "w").write(sub)
-        vf = (f"drawbox=x={int(w * 0.085)}:y={box_y}:w={int(w * 0.83)}:h={box_h}:color=black@0.55:t=fill,"
-              f"drawtext=fontfile={CAPTION_FONT}:textfile={d}/t.txt:fontsize={big}:fontcolor=white:"
-              f"x=(w-text_w)/2:y={box_y + int(h * 0.008)}")
-        if sub:
-            vf += (f",drawtext=fontfile={CAPTION_FONT}:textfile={d}/s.txt:fontsize={small}:"
-                   f"fontcolor=0xFFD23F:x=(w-text_w)/2:y={box_y + int(h * 0.008) + int(big * 1.3)}")
-        subprocess.run(["ffmpeg", "-y", "-i", src, "-vf", vf, "-c:v", "libx264", "-preset", "medium",
+        parts = []
+
+        def add(lines, size, color, y0, tag):
+            for i, line in enumerate(lines):
+                f = f"{d}/{tag}{i}.txt"
+                open(f, "w").write(line)
+                parts.append(
+                    f"drawtext=fontfile={CAPTION_FONT}:textfile={f}:fontsize={size}:fontcolor={color}:"
+                    f"borderw={max(2, size // 12)}:bordercolor=black:x=(w-text_w)/2:y={y0 + int(i * size * 1.22)}")
+
+        add(t_lines, big, "white", int(h * 0.13), "t")
+        add(s_lines, small, "0xFFD23F", int(h * 0.64), "s")
+        if not parts:
+            return video
+        subprocess.run(["ffmpeg", "-y", "-i", src, "-vf", ",".join(parts), "-c:v", "libx264", "-preset", "medium",
                         "-crf", "17", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", out],
                        check=True, capture_output=True)
         return open(out, "rb").read()
