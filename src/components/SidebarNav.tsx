@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Box, Brand, Folder, Home, Media, Plus, Sparkle, User } from "@/components/icons";
+import { Box, Brand, Film, Folder, Home, Media, Plus, Sparkle, User } from "@/components/icons";
 
 type Project = { id: string; title: string };
 
@@ -15,6 +15,7 @@ export default function SidebarNav({ projects }: { projects: Project[] }) {
   return (
     <nav className="flex flex-1 flex-col gap-1 overflow-y-auto text-sm">
       <Link href="/dashboard" className={"nav-item" + on("/dashboard")}><Home /> Create</Link>
+      <Link href="/studio" className={"nav-item" + on("/studio")}><Film /> UGC Studio <span className="gold-bg ml-auto rounded-full px-1.5 py-0.5 text-[10px] font-bold text-black">NEW</span></Link>
       <Link href="/media" className={"nav-item" + on("/media")}><Media /> All media</Link>
       <Link href="/tutorial" className={"nav-item" + on("/tutorial")}><Sparkle /> Tutorial</Link>
 
