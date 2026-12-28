@@ -597,7 +597,7 @@ export default function Composer({ products, avatars, userId, projects = [], mot
   const pickScript = (s: UgcScript) => {
     setIdea(s.text);
     setBeforeEnhance(null);
-    setEnhance(true);
+    setEnhance(s.enhance ?? true);
     setScenes(s.scenes);
     setCaption(s.caption ?? null);
     setNarrator(!!s.narrator);
