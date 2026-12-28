@@ -191,10 +191,21 @@ def _is_clothing(product_desc: str) -> bool:
 # woman). Keep the picture's framing and say plainly that the person and outfit stay the same.
 SAME_LOOK = (" The camera keeps the same framing as the starting picture the whole time, with no zoom in and "
              "no cut to a close-up. The person keeps exactly the same face, hair, skin and outfit as in the "
-             "starting picture. No subtitles, captions, words or any text appear on screen.")
+             "starting picture.")
+# No "no text/captions" sentence here on purpose: naming text in an LTX prompt makes it draw garbled captions
+# (2026-11-20 test, and Daniel's 2026-12-28 grey-set video showed "Tap the ink beiw..."). Text stays in NEGATIVE.
+
+
+# "no text on screen" in a prompt still makes LTX draw text, so such phrases are cut before the video model.
+_NO_TEXT = re.compile(
+    r"[,;]?\s*\b(with )?no\s+(on[- ]screen\s+)?(text|captions?|subtitles?|words|letters|logos?)\b"
+    r"(\s*(,|or|and)\s*(no\s+)?(on[- ]screen\s+)?(text|captions?|subtitles?|words|letters|logos?)\b)*"
+    r"(\s+(anywhere\s+)?(on|in)\s+(the\s+)?(screen|frame|video|picture))?", re.I)
 
 
 def _keep_framing(prompt: str) -> str:
+    prompt = _NO_TEXT.sub("", prompt)
+    prompt = re.sub(r"\s+([,.])", r"\1", re.sub(r"\.\s*\.", ".", prompt)).strip()
     return re.sub(r"\b(extreme |tight |medium |very )?close[- ]up( shot)?\b", "shot", prompt, flags=re.I)
 
 
@@ -973,7 +984,7 @@ class ScriptWriter:
                 "the face; casual comfy clothes (long-sleeve tee, leggings, jeans); the product keeps its exact shape (never pulled apart, stretched, bent "
                 "or opened up) and its texture, buttons, lights and stitching are clearly visible; everything in "
                 "tack-sharp focus with deep depth of field, real skin texture and pores, natural colors, no "
-                "beauty filter, no on-screen text or logos. Reply with JSON only."
+                "beauty filter; never mention text, words, captions, subtitles or logos in a prompt (naming them makes the video model draw them). Reply with JSON only."
             )
             example = (
                 "Medium shot on a tripod of a young woman with her hair in a messy bun, wearing a grey long-sleeve "
@@ -1009,7 +1020,7 @@ class ScriptWriter:
                 "The product is shown, not taken apart: held up steadily beside the face toward the lens so its "
                 "details show, turned a little, pointed at, or worn or applied exactly the way it is normally "
                 "used, while the creator talks about it. It always keeps its exact shape: never pull it apart, "
-                "stretch, bend, twist, unfold or open it up. Face and product both in sharp focus, real skin texture, no on-screen text. "
+                "stretch, bend, twist, unfold or open it up. Face and product both in sharp focus, real skin texture; never mention text, words, captions, subtitles or logos in a prompt (naming them makes the video model draw them). "
                 "Reply with JSON only."
             )
             example = (
@@ -1036,7 +1047,7 @@ class ScriptWriter:
                 "setting, the camera move (slow dolly in, tracking shot, orbit, handheld), the lens "
                 "and framing (close-up, medium shot, 35mm, deep focus), the lighting "
                 "(golden hour, soft window light, neon) and the mood. Be literal and concrete; one "
-                "main action per shot; no on-screen text or logos. Reply with JSON only."
+                "main action per shot; never mention text, words, captions, subtitles or logos in a prompt (naming them makes the video model draw them). Reply with JSON only."
             )
             example = (
                 "Slow dolly in on a matte lavender insulated tumbler standing on a sunlit marble kitchen "
@@ -1202,7 +1213,7 @@ class ScriptWriter:
                      "\nENHANCE IS OFF: the customer wrote their own prompt. Use their words for each scene's "
                      "\"prompt\" almost exactly (same person, setting, action, outfit and camera); only fix grammar "
                      "and add the photo-realism details (lens, light, sharp focus, real skin texture). Never invent "
-                     "a different idea, room or action.")
+                     "a different idea, room or action. Leave out any words about text, captions or logos.")
         user = f"""Project: "{title}". Business / offer: "{offer or title}".
 {desc_line}
 {person_line}
