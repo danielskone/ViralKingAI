@@ -571,12 +571,14 @@ export default function Composer({ products, avatars, userId, projects = [], mot
   const [beforeEnhance, setBeforeEnhance] = useState<string | null>(null);
   const runEnhance = async () => {
     if (enhancing) return;
-    if (!idea.trim()) return window.alert("Type your idea first, then press Enhance prompt.");
+    // Empty box: start from a ready-made idea for these settings instead of stopping with a pop-up.
+    const start = idea.trim() || ideas[autoN % ideas.length].text;
+    if (!idea.trim()) { setIdea(start); setAutoN(autoN + 1); }
     setEnhancing(true);
     try {
-      const out = await enhancePrompt(idea, scenes, !!voice, style);
+      const out = await enhancePrompt(start, scenes, !!voice, style);
       if (out.text) {
-        setBeforeEnhance(idea);
+        setBeforeEnhance(idea.trim() ? idea : start);
         setIdea(out.text);
         setEnhance(false);
       } else window.alert(out.error ?? "Couldn't enhance it. Try again.");
