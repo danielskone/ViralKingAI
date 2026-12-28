@@ -19,15 +19,17 @@ const three = (hook: string, demo: string, cta: string) =>
 export const UGC_SCRIPTS: UgcScript[] = [
   // Learned from Daniel's outfit try-on reference (2026-12-28): one model and set, a full-body hero, a close-up that tilts
   // down over the fabric, fast same-pose color swaps, then a layered styled look. Used word for word (Enhance off), silent.
-  { label: "TikTok winter clothing video", hint: "30 s · 6 scenes · silent outfit color lookbook", scenes: 6, silent: true, aspect: "9:16", enhance: false,
+  // 2026-12-28: model is Trinity (pick her avatar photo), with real human skin instead of a plastic look.
+  { label: "TikTok winter clothing video", hint: "30 s · 6 scenes · silent outfit lookbook, pick Trinity as the avatar", scenes: 6, silent: true, aspect: "9:16", enhance: false,
     text: "A silent fashion try-on lookbook, vertical 3:4. Same model, same set and same outfit cut in every scene, only the color changes.\n" +
-      "Scene 1: a curvy woman with long straight black hair, gold hoop earrings, a gold necklace and stacked gold bangles stands full body in the lavender outfit in front of a white paneled wall with a tall ornate gold baroque floor mirror on the left, grey wood floor, a small beige bench and a plant. She smiles warmly at the camera, sways her hips and slides one hand into her pocket while the camera slowly pushes in.\n" +
+      "Scene 1: Trinity, the woman from the avatar photo, with her same face and long curly blonde hair, wearing gold hoop earrings, a gold necklace and stacked gold bangles, stands full body in the lavender outfit in front of a white paneled wall with a tall ornate gold baroque floor mirror on the left, grey wood floor, a small beige bench and a plant. She smiles warmly at the camera, sways her hips and slides one hand into her pocket while the camera slowly pushes in.\n" +
       "Scene 2: close-up on her smiling face with eyes softly closed, then the camera slowly tilts down over the hood, drawstrings, front pocket, drawstring waist and the straight wide pant leg, showing the soft fabric texture up close.\n" +
       "Scene 3: same spot, same outfit in emerald green, she walks a few steps, turns all the way around to show the back and her long hair swings, then faces the camera again.\n" +
       "Scene 4: same spot and pose, same outfit in black, hand in pocket, confident smile, camera still.\n" +
       "Scene 5: same spot and pose, same outfit in dusty pink, hand in pocket, relaxed smile, camera still.\n" +
       "Scene 6: the lavender outfit again with an oversized beige button cardigan layered on top, she pulls the cardigan open and closed and smiles at the camera.\n" +
-      "Bright soft even studio light, tripod shot with slow gentle push-ins, tack-sharp fabric detail, realistic skin, true-to-life colors, no text on screen." },
+      "She looks like a real human filmed on a phone, not CGI: natural skin texture with visible pores, fine peach fuzz, tiny natural imperfections and soft natural shine, no airbrushing, no smooth plastic or waxy skin, no doll face. " +
+      "Bright soft even daylight, tripod shot with slow gentle push-ins, tack-sharp fabric detail, true-to-life colors, no text on screen." },
   // Learned from Daniel's "Viral Attraction" TV commercial (2026-12-02): a host welcomes you by brand name,
   // walks through how it works step by step ("First... Then... After..."), and ends "below today".
   { label: "TV commercial", hint: "30 s · 6 scenes · polished host, wide 16:9", scenes: 6, style: "tv", aspect: "16:9",
