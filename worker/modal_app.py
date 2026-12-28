@@ -1257,6 +1257,10 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
         if needs_frame and (_echoed(scenes[0].get("first_frame"))
                             or not (scenes[0].get("first_frame") or "").strip()):
             scenes[0]["first_frame"] = (
+                "Make a photorealistic photo of the person wearing this exact outfit, full body from head to "
+                "shoes, hands empty and relaxed, keeping its colors, fabric and details exactly the same. A casual "
+                "iPhone photo at home, soft window daylight, a warm smile, the face clear and sharp."
+                if _is_clothing(product_desc) else
                 "Make a photorealistic photo of the person holding this exact product up beside their face, "
                 "the front of the product facing the camera, keeping its colors, prints and details exactly "
                 "the same. A casual iPhone photo at home, soft window daylight, an excited smile, framed from "
@@ -1751,7 +1755,40 @@ TRY_ON = (
     "fabric, texture, cut, length and fit from picture 2. Nobody holds the clothes up, folds them or carries them on "
     "a hanger: they are worn on the body. Show the whole body from head to shoes so the full outfit is visible, the "
     "face fully inside the picture with space above the hair. The face appears only once. No split screen, no collage. "
+    "Her hands are empty (relaxed, on the hips or in the pockets): there is only ONE copy of the outfit in the "
+    "picture, the one she wears, never a second or smaller copy held in her hands, hanging from her arm or floating "
+    "beside her. "
 )
+
+# Daniel, 2026-12-28: in a clothing video she wore the set AND held a small second copy of it beside her face.
+# The script writer's first_frame still said "holding the set up beside her face", and that line was added after
+# TRY_ON, so the photo model did both. For clothing, the holding words are turned into wearing or dropped.
+_HOLD_PART = re.compile(
+    r"\bhold(s|ing)?\b|\bheld\b|\bcarr(y|ies|ying)\b|\bhanger\b|\bdraped over\b|"
+    r"\b(beside|next to|in front of|against|up to|toward)\s+(her|his|their|the)\s+(face|chest|body|camera|lens)\b",
+    re.I)
+
+
+_HOLD_WHERE = re.compile(
+    r"\s*\b(up\s+)?(beside|next to|in front of|against|up to|toward)\s+(her|his|their|the)\s+(face|chest|body|camera|lens)\b",
+    re.I)
+
+
+def _wear_only(instruction: str) -> str:
+    """A clothing photo instruction with every 'holding the product' part removed (she only wears it)."""
+    t = re.sub(r"\b(holding|holds)\b", "wearing", instruction or "", count=1, flags=re.I)
+    parts = re.split(r"(?<=[,.;])\s+", t)
+    kept = []
+    for x in parts:
+        if re.search(r"\bwearing\b", x, re.I):
+            x = _HOLD_WHERE.sub("", x)  # "wearing the set in front of her face" keeps "wearing the set"
+        if not _HOLD_PART.search(x):
+            kept.append(x)
+    out = " ".join(kept).strip()
+    out = re.sub(r",\s*$", ".", out)
+    return (out + " " if out else "") + "Both hands are empty; the outfit is only worn, never held."
+
+
 
 
 def _two_image_instruction(instruction: str, wear: bool = False) -> str:
@@ -1783,8 +1820,8 @@ def _photo_request(sb, product_path: str, avatar_path: str | None, instruction: 
     if avatar_path:
         face = Image.open(io.BytesIO(sb.storage.from_("media").download(avatar_path))).convert("RGB")
         product = Image.open(io.BytesIO(raw)).convert("RGB")
-        return [_png(face), _png(product)], _two_image_instruction(instruction, wear)
-    return [_png(_fit(Image.open(io.BytesIO(raw)), w, h))], instruction
+        return [_png(face), _png(product)], _two_image_instruction(_wear_only(instruction) if wear else instruction, wear)
+    return [_png(_fit(Image.open(io.BytesIO(raw)), w, h))], _wear_only(instruction) if wear else instruction
 
 
 @app.function(image=gpu_image, secrets=secrets, timeout=1800)
