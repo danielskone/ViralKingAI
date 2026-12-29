@@ -1,7 +1,7 @@
 "use server";
 
 import { paramsFor } from "@/lib/audio-params";
-import { captionFrom } from "@/lib/ugc-scripts";
+import { captionFrom, cleanScripts } from "@/lib/ugc-scripts";
 import { isPreset } from "@/lib/motion-presets";
 import { renderOptionsFrom, sceneSecondsFrom } from "@/lib/render-options";
 import { redirect } from "next/navigation";
@@ -665,4 +665,30 @@ export async function studioStartDownload(path: string, res: string): Promise<{ 
   } catch (e) {
     return { error: `Could not reach the worker: ${(e as Error).message}` };
   }
+}
+
+/** My scripts: save the person's own UGC script list (order, wording, hidden, their own new ones). */
+export async function saveMyScripts(list: unknown): Promise<{ error?: string }> {
+  const scripts = cleanScripts(list);
+  if (!scripts) return { error: "Nothing to save." };
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: "Please sign in again." };
+  const { error } = await supabase.from("profiles").upsert({ id: user.id, ugc_scripts: scripts }, { onConflict: "id" });
+  if (error) return { error: error.message };
+  revalidatePath("/dashboard");
+  revalidatePath("/scripts");
+  return {};
+}
+
+/** My scripts: go back to the app's default list. */
+export async function resetMyScripts(): Promise<{ error?: string }> {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: "Please sign in again." };
+  const { error } = await supabase.from("profiles").update({ ugc_scripts: null }).eq("id", user.id);
+  if (error) return { error: error.message };
+  revalidatePath("/dashboard");
+  revalidatePath("/scripts");
+  return {};
 }

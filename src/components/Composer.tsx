@@ -6,7 +6,7 @@ import { createAndGenerate, createMotion, enhancePrompt } from "@/app/actions";
 import { uploadToLibrary } from "@/components/LibraryUpload";
 import ProductLink from "@/components/ProductLink";
 import { CTA_OPTIONS, DEFAULT_CTA } from "@/lib/cta";
-import { HOOKS_GROUP, SHOW_OTHER_SCRIPTS, UGC_SCRIPTS, type UgcScript } from "@/lib/ugc-scripts";
+import { defaultScripts, type UgcScript } from "@/lib/ugc-scripts";
 import { MOTION_CATS, MOTION_PRESETS, presetUrl } from "@/lib/motion-presets";
 import Link from "next/link";
 import { Arrow, Box, Check, ChevronDown, Film, Layers, Mic, Play, Plus, Ratio, Sparkle, User } from "@/components/icons";
@@ -515,7 +515,7 @@ function IdeaMenu({ ideas, label, onNext, onPick }: { ideas: Idea[]; label: stri
 }
 
 /** "UGC scripts" chip: ready-made ads with exact spoken lines (and an optional on-screen caption). */
-function ScriptMenu({ onPick }: { onPick: (s: UgcScript) => void }) {
+function ScriptMenu({ onPick, scripts }: { onPick: (s: UgcScript) => void; scripts: UgcScript[] }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -531,7 +531,7 @@ function ScriptMenu({ onPick }: { onPick: (s: UgcScript) => void }) {
     };
   }, []);
   const item = (it: UgcScript) => (
-    <button type="button" role="option" aria-selected={false} key={it.label}
+    <button type="button" role="option" aria-selected={false} key={it.id ?? it.label}
       onClick={() => { onPick(it); setOpen(false); }}
       className="block w-full rounded-xl px-3 py-2 text-left transition hover:bg-card">
       <span className="block text-sm font-medium text-foreground">{it.label} <span className="text-xs font-normal text-gold-light">· {it.hint}</span></span>
@@ -545,27 +545,22 @@ function ScriptMenu({ onPick }: { onPick: (s: UgcScript) => void }) {
       </button>
       {open && (
         <div role="listbox" className="absolute left-0 top-full z-40 mt-2 max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-gold/30 bg-panel p-1.5 shadow-2xl shadow-black/60">
-          {/* Hooks first; the other scripts are hidden for now (SHOW_OTHER_SCRIPTS brings them back). */}
-          <p className="eyebrow px-3 pb-1 pt-2">{HOOKS_GROUP}</p>
-          {UGC_SCRIPTS.filter((it) => it.group).map((it, i, arr) => (
-            <div key={it.label}>
-              {(i === 0 || arr[i - 1].group !== it.group) && <p className="px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-gold-light">{it.group}</p>}
+          {/* The person's own list from My scripts: their order, only the ones they show. */}
+          <p className="eyebrow px-3 pb-1 pt-2">Your UGC scripts</p>
+          {scripts.filter((it) => !it.hidden).map((it, i, arr) => (
+            <div key={it.id ?? it.label}>
+              {it.group && (i === 0 || arr[i - 1].group !== it.group) && <p className="px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-gold-light">{it.group}</p>}
               {item(it)}
             </div>
           ))}
-          {SHOW_OTHER_SCRIPTS && (
-            <>
-              <p className="eyebrow px-3 pb-1 pt-4">More UGC scripts</p>
-              {UGC_SCRIPTS.filter((it) => !it.group).map(item)}
-            </>
-          )}
+          <Link href="/scripts" className="mt-1 block rounded-xl border border-gold/30 px-3 py-2 text-center text-sm font-medium text-gold-light hover:bg-card">Edit, move or add scripts →</Link>
         </div>
       )}
     </div>
   );
 }
 
-export default function Composer({ products, avatars, userId, projects = [], motions = [] }: { products: Item[]; avatars: Item[]; userId: string; projects?: StudioProject[]; motions?: Item[] }) {
+export default function Composer({ products, avatars, userId, projects = [], motions = [], scripts }: { products: Item[]; avatars: Item[]; userId: string; projects?: StudioProject[]; motions?: Item[]; scripts?: UgcScript[] }) {
   const [mode, setMode] = useState<Mode>("ad");
   const [idea, setIdea] = useState("");
   const [product, setProduct] = useState<string | null>(null);
@@ -712,7 +707,7 @@ export default function Composer({ products, avatars, userId, projects = [], mot
       </div>
       <div className="mt-4 flex flex-wrap gap-2 border-t border-border pt-4">
         <IdeaMenu ideas={ideas} label={idea && autoN ? "Another idea" : "Write it for me"} onNext={writeForMe} onPick={setIdea} />
-        <ScriptMenu onPick={pickScript} />
+        <ScriptMenu onPick={pickScript} scripts={scripts ?? defaultScripts()} />
         <span className="eyebrow mx-1 self-center">or try</span>
         {STARTERS.map((s) => (
           <button type="button" key={s.label} className="chip" onClick={() => setIdea(s.text)}>{s.label}</button>

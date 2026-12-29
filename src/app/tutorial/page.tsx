@@ -44,8 +44,9 @@ const PARTS: Part[] = [
       <>On <b>Create</b>, tap <b>UGC scripts</b>, under the big box.</>,
       <>Pick one of the 30 <b>Stop-the-scroll hooks</b>. They are in 4 groups: Scroll stoppers, Confidence and compliments, Create buying urgency, and TikTok Shop conversion CTAs.</>,
       <>Change any words you like, then tap the gold arrow.</>,
+      <>To move, hide, edit or add scripts, tap <b>Edit, move or add scripts</b> at the bottom of the menu. Use the ▲ ▼ arrows to move one, <b>Shown</b>/<b>Hidden</b> to hide it, tap it to change its words, <b>New script</b> to add your own, then tap <b>Save</b>.</>,
     ],
-    links: [{ href: "/dashboard", label: "Open Create" }],
+    links: [{ href: "/dashboard", label: "Open Create" }, { href: "/scripts", label: "Open My scripts" }],
   },
   {
     id: "clothing", icon: <Crown className="h-5 w-5" />, title: "Make a clothing video (with a photo check)",
