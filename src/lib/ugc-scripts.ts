@@ -3,7 +3,7 @@
  * so the worker uses it word for word, and is 8 words or fewer, so each scene is 5 seconds.
  * `caption` stays on screen for the whole video (a call to action like "Comment LINK").
  */
-export type UgcScript = { label: string; hint: string; scenes: number; text: string; caption?: { title: string; sub: string }; silent?: boolean; narrator?: boolean; style?: "tv"; aspect?: "9:16" | "16:9" | "1:1"; enhance?: boolean; seconds?: number };
+export type UgcScript = { label: string; hint: string; scenes: number; text: string; caption?: { title: string; sub: string }; silent?: boolean; narrator?: boolean; style?: "tv"; aspect?: "9:16" | "16:9" | "1:1"; enhance?: boolean; seconds?: number; group?: string };
 
 const SHOT_END = "Bright cozy home, soft window light, handheld phone-style UGC shot.";
 const two = (hook: string, cta: string) =>
@@ -15,6 +15,16 @@ const three = (hook: string, demo: string, cta: string) =>
   `Scene 1: the person holds the product up beside their face, wide-eyed and excited, and says "${hook}" ` +
   `Scene 2: they use the product close to the camera, showing how it works, and say "${demo}" ` +
   `Scene 3: they step back, smile, hold the product up and say "${cta}" ${SELFIE_END}`;
+
+// Daniel's "Stop-the-scroll hooks" (2026-12-29): 30 one-scene outfit lines, spoken word for word. Emojis are left
+// out of the spoken line (the voice can't say them). The shot wears the outfit, never holds it (see worker _no_holding).
+const HOOK_SHOT = "Vertical phone video on a tripod. The woman from the avatar photo stands full body wearing the outfit in her bright bedroom, " +
+  "soft natural window daylight. She flips her hair, smiles, does a small turn to show the outfit, then looks straight at the camera and says ";
+const HOOK_END = " Hands empty, whole body in frame, real human skin with visible pores, no airbrushing, no plastic skin.";
+export const HOOKS_GROUP = "Stop-the-scroll hooks";
+const hook = (n: number, group: string, line: string): UgcScript =>
+  ({ label: `Hook ${n}`, hint: "1 scene · talking outfit try-on", scenes: 1, enhance: false, aspect: "9:16", group,
+     text: `${HOOK_SHOT}"${line}"${HOOK_END}` });
 
 export const UGC_SCRIPTS: UgcScript[] = [
   // Learned from Daniel's outfit try-on reference (2026-12-28): one model and set, a full-body hero, a close-up that tilts
@@ -84,6 +94,40 @@ export const UGC_SCRIPTS: UgcScript[] = [
   { label: "Perfect gift", hint: "10 s · 2 scenes", scenes: 2, text: two("The perfect gift for literally everyone, look!", "Black Friday special, tap the link below!") },
   { label: "Can't believe the price", hint: "10 s · 2 scenes", scenes: 2, text: two("I can't believe how cheap this is!", "Black Friday price, tap the link right now!") },
   { label: "Christmas party", hint: "10 s · 2 scenes", scenes: 2, text: two("This is perfect for my Christmas party!", "Tap the link below and grab yours!") },
+  // Scroll stoppers
+  hook(1, "Scroll stoppers", "Girl, why are we not talking about how CUTE this outfit is?! Tap the cart!"),
+  hook(2, "Scroll stoppers", "Okayyy, I found your next favorite outfit! Don't walk, RUN!"),
+  hook(3, "Scroll stoppers", "If looking expensive without spending a fortune is your thing… GET THIS!"),
+  hook(4, "Scroll stoppers", "Girl, this outfit deserves a spot in your closet. Trust me!"),
+  hook(5, "Scroll stoppers", "POV: You finally found an outfit that makes you feel THAT GIRL."),
+  hook(6, "Scroll stoppers", "Wait… because this outfit is actually EVERYTHING! Shop it below!"),
+  hook(7, "Scroll stoppers", "Your closet called. It said you NEED this! Tap the cart!"),
+  hook(8, "Scroll stoppers", "Not me falling in love with another outfit… but seriously, LOOK!"),
+  // Confidence and compliments
+  hook(9, "Confidence and compliments", "You know that outfit that makes you feel instantly prettier? THIS IS IT!"),
+  hook(10, "Confidence and compliments", "Wear this and get ready for somebody to ask where you got it!"),
+  hook(11, "Confidence and compliments", "Because feeling beautiful shouldn't have to cost a fortune!"),
+  hook(12, "Confidence and compliments", "Girl, stop saving cute outfits to your wishlist and actually get one!"),
+  hook(13, "Confidence and compliments", "This is your sign to dress up, feel good, and treat yourself!"),
+  hook(14, "Confidence and compliments", "The confidence boost this outfit is about to give you? YES!"),
+  hook(15, "Confidence and compliments", "Looking good is one thing… feeling GOOD in what you wear is everything!"),
+  // Create buying urgency
+  hook(16, "Create buying urgency", "If you've been thinking about getting this, girl, here's your sign!"),
+  hook(17, "Create buying urgency", "Don't come back tomorrow wishing you had ordered it today!"),
+  hook(18, "Create buying urgency", "Add this to your cart before you forget where you found it!"),
+  hook(19, "Create buying urgency", "Girl, this one is too cute to scroll past!"),
+  hook(20, "Create buying urgency", "Your next outfit is literally one click away. Go get it!"),
+  hook(21, "Create buying urgency", "If your size is available, I'd grab it now!"),
+  hook(22, "Create buying urgency", "Consider this your permission to buy yourself something cute!"),
+  // TikTok Shop conversion CTAs
+  hook(23, "TikTok Shop conversion CTAs", "Want this look? Tap the yellow basket and shop it now!"),
+  hook(24, "TikTok Shop conversion CTAs", "Girl, the outfit details are right below! Go check it out!"),
+  hook(25, "TikTok Shop conversion CTAs", "Click the little shopping cart because you NEED to see this!"),
+  hook(26, "TikTok Shop conversion CTAs", "Stop scrolling and start shopping! Your new favorite outfit is waiting!"),
+  hook(27, "TikTok Shop conversion CTAs", "Tap below, pick your favorite color, and thank me later!"),
+  hook(28, "TikTok Shop conversion CTAs", "Save yourself the outfit stress. I've found the look for you!"),
+  hook(29, "TikTok Shop conversion CTAs", "Add to cart, girl! Your wardrobe deserves this upgrade!"),
+  hook(30, "TikTok Shop conversion CTAs", "Okay babe, enough admiring it. Let's get this outfit in your closet!"),
 ];
 
 /** Keep the on-screen caption short and plain. */
