@@ -33,6 +33,10 @@ EDIT_ID = os.environ.get("EDIT_MODEL", "Qwen/Qwen-Image-Edit-2511")
 # Off by default since 2026-12-28: the 4-step Lightning LoRA made skin smooth and plastic. The full 20-step
 # model costs ~30-50 s more GPU per video (one photo per video). EDIT_LORA=lightx2v/Qwen-Image-Edit-2511-Lightning reverts.
 EDIT_LORA = os.environ.get("EDIT_LORA", "")
+# Clothes parser (MIT): labels hair, face, arms, upper clothes, pants, shoes... per pixel. Used to prepare the
+# try-on pictures, so the photo model never sees the product model's face, hair or jewelry, or either background.
+PARSER_ID = os.environ.get("PARSER_MODEL", "mattmdjaga/segformer_b2_clothes")
+TRYON_PREP = os.environ.get("TRYON_PREP", "1") != "0"
 EDIT_STEPS = 20  # 20 is plenty for a product-in-hand photo
 MODELS_DIR = "/models"
 
@@ -1622,6 +1626,12 @@ class ImageEditor:
                 print(stage, flush=True)
 
         report(f"model photo: GPU ready ({torch.cuda.get_device_name(0)})")
+        return self._run(images, prompt, report, w, h, seed)
+
+    def _run(self, images, prompt: str, report, w: int = 0, h: int = 0, seed: int = 0) -> bytes:
+        import torch
+        from PIL import Image
+
         self._load(report)
         steps = self.steps
 
@@ -1642,6 +1652,140 @@ class ImageEditor:
         buf = io.BytesIO()
         out.save(buf, "PNG")
         return buf.getvalue()
+
+    # ---- try-on picture prep. Daniel, 2026-12-29 (3rd review photo): prompt words alone did not stop the photo
+    # copying the product photo's crop at the knees, its white wall and its model's bracelets. So the pictures
+    # themselves are changed: the outfit is cut out of the product photo (no model, no jewelry, no wall), the
+    # avatar is cut out of its background, and the result is widened into a full-length photo in a real room.
+    _parse = None
+
+    def _labels(self, img):
+        """Per-pixel clothes-parser labels (numpy, image size) and the label names."""
+        import numpy as np
+        import torch
+        from transformers import AutoImageProcessor, SegformerForSemanticSegmentation
+
+        if self._parse is None:
+            proc = AutoImageProcessor.from_pretrained(PARSER_ID)
+            net = SegformerForSemanticSegmentation.from_pretrained(PARSER_ID).to("cuda").eval()
+            names = {int(k): v.lower() for k, v in net.config.id2label.items()}
+            self._parse = (proc, net, names)
+        proc, net, names = self._parse
+        with torch.no_grad():
+            logits = net(**proc(images=img, return_tensors="pt").to("cuda")).logits
+            up = torch.nn.functional.interpolate(logits, size=img.size[::-1], mode="bilinear", align_corners=False)
+        return up.argmax(1)[0].cpu().numpy().astype(np.uint8), names
+
+    @staticmethod
+    def _ids(names, *words):
+        return [i for i, n in names.items() if any(w in n for w in words)]
+
+    def _garment(self, img):
+        """The outfit alone on white, cropped to it, when a model wears it in the product photo."""
+        import numpy as np
+        from PIL import Image, ImageFilter
+
+        lab, names = self._labels(img)
+        body = np.isin(lab, self._ids(names, "hair", "face", "arm", "leg", "sunglass", "hat"))
+        cloth = np.isin(lab, self._ids(names, "upper", "skirt", "pants", "dress", "belt", "shoe", "scarf"))
+        if cloth.mean() < 0.03:
+            print("try-on prep: no clothes found in the product photo, using it as is", flush=True)
+            return img
+        if body.sum() < 0.04 * cloth.sum():
+            print("try-on prep: no model in the product photo, using it as is", flush=True)
+            return img
+        # Bracelets and bangles sit on the wrists, next to the visible skin of the arms and hands: drop every
+        # clothes pixel close to that skin (2026-12-29 test: the bangles came through on the sleeve cuffs).
+        arms = Image.fromarray((np.isin(lab, self._ids(names, "arm")) * 255).astype(np.uint8))
+        near = max(5, int(0.025 * img.width)) // 2 * 2 + 1
+        cloth = cloth & ~(np.array(arms.filter(ImageFilter.MaxFilter(near))) > 0)
+        mask = Image.fromarray((cloth * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(5)).filter(
+            ImageFilter.GaussianBlur(1.5))
+        out = Image.composite(img, Image.new("RGB", img.size, (255, 255, 255)), mask)
+        ys, xs = np.where(cloth)
+        pad = int(0.04 * max(img.size))
+        box = (max(0, xs.min() - pad), max(0, ys.min() - pad), min(img.width, xs.max() + pad),
+               min(img.height, ys.max() + pad))
+        print(f"try-on prep: outfit cut out of the product photo ({cloth.mean():.0%} of it)", flush=True)
+        return out.crop(box)
+
+    def _cutout(self, img):
+        """The avatar on a plain light gray background, so its own room is not copied."""
+        import numpy as np
+        from PIL import Image, ImageFilter
+
+        lab, _ = self._labels(img)
+        person = lab > 0
+        if person.mean() < 0.05:
+            return img
+        mask = Image.fromarray((person * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(2))
+        out = Image.composite(img, Image.new("RGB", img.size, (225, 225, 225)), mask)
+        # Crop to her, so her face is as large as possible in picture 1 (a small face drifted in the tests).
+        ys, xs = np.where(person)
+        pad = int(0.05 * max(xs.max() - xs.min(), ys.max() - ys.min()))
+        return out.crop((max(0, xs.min() - pad), max(0, ys.min() - pad), min(img.width, xs.max() + pad),
+                         min(img.height, ys.max() + pad)))
+
+    def _widen(self, img, setting: str, w: int, h: int, seed: int, report):
+        """Make the try-on a full-length photo in a real room: when her head touches the top or her shoes are
+        missing, the photo is shrunk onto a larger gray canvas and the model fills the gray in, then the
+        background is replaced by the setting."""
+        import numpy as np
+        from PIL import Image
+
+        img = img.convert("RGB").resize((w, h), Image.LANCZOS)
+        lab, names = self._labels(img)
+        person = lab > 0
+        rows = np.where(person.any(1))[0]
+        shoes = np.isin(lab, self._ids(names, "shoe")).mean() > 0.001
+        top_ok = rows.size > 0 and rows[0] > 0.02 * h
+        bottom_ok = rows.size > 0 and rows[-1] < 0.985 * h
+        full = shoes and top_ok and bottom_ok
+        scale = 0.94 if full else 0.72
+        sw, sh = int(w * scale) // 2 * 2, int(h * scale) // 2 * 2
+        canvas = Image.new("RGB", (w, h), (128, 128, 128))
+        canvas.paste(img.resize((sw, sh), Image.LANCZOS), ((w - sw) // 2, int(h * (0.03 if full else 0.05))))
+        print(f"try-on widen: shoes={shoes} top_ok={top_ok} bottom_ok={bottom_ok} scale={scale}", flush=True)
+        report("model photo: full-length photo and room")
+        text = ("The photo sits on a flat gray canvas. Turn the whole canvas into ONE seamless full-length "
+                "photo with no border and no frame: where the gray is, continue her body naturally down to the "
+                "floor, showing the full length of her pants or skirt and both shoes, and continue the room. Her "
+                "whole body from the top of her hair to her shoes is in the photo, with space above and below. "
+                f"Replace the entire background, including any plain white, gray or studio wall, with {setting}. "
+                "Keep her face, hair, skin tone, body, pose and the outfit (its collar, buttons, pockets, fabric "
+                "texture and color) exactly the same. Bare wrists: no bracelets, bangles, watches or rings. One person."
+                + PHOTO_SKIN)
+        buf = io.BytesIO()
+        canvas.save(buf, "PNG")
+        return self._run(buf.getvalue(), text, report, w, h, seed + 7)
+
+    @modal.method()
+    def tryon(self, avatar_png: bytes, product_png: bytes, prompt: str, job_id: str = "", t0: float = 0.0,
+              w: int = 0, h: int = 0, seed: int = 0, setting: str = "", debug: bool = False):
+        """Clothing try-on with prepared pictures, then widened into a full-length photo in the setting."""
+        from PIL import Image
+
+        sb = _sb() if job_id else None
+
+        def report(stage):
+            if sb:
+                _stage(sb, job_id, stage, t0 or time.time())
+            else:
+                print(stage, flush=True)
+
+        avatar = Image.open(io.BytesIO(avatar_png)).convert("RGB")
+        product = Image.open(io.BytesIO(product_png)).convert("RGB")
+        try:
+            report("model photo: preparing the pictures")
+            avatar, product = self._cutout(avatar), self._garment(product)
+        except Exception as pe:  # noqa: BLE001
+            print(f"try-on prep failed, using the pictures as they are: {pe!r}", flush=True)
+        first = out = self._run([_png(avatar), _png(product)], prompt, report, w, h, seed)
+        try:
+            out = self._widen(Image.open(io.BytesIO(out)), setting or DEFAULT_ROOM, w, h, seed, report)
+        except Exception as we:  # noqa: BLE001
+            print(f"try-on widen failed, keeping the first photo: {we!r}", flush=True)
+        return [_png(avatar), _png(product), first, out] if debug else out
 
 
 # --------------------------------------------------------------------------- video
@@ -2030,6 +2174,21 @@ def _photo_request(sb, product_path: str, avatar_path: str | None, instruction: 
     return [_png(_fit(Image.open(io.BytesIO(raw)), w, h))], PHOTO_SKIN + (_wear_only(instruction) if wear else instruction)
 
 
+DEFAULT_ROOM = ("a bright, cozy, lived-in bedroom with a made bed, a window with soft natural daylight and warm "
+                "neutral walls")
+_ROOM = re.compile(r"\b(?:in|at|inside)\s+(?:a|an|the|her|his|their)\s+([^,.;]{0,60}?\b(?:bedroom|living room|closet|"
+                   r"bathroom|kitchen|apartment|loft|hallway|dressing room|home|room|cafe|street|park|garden|"
+                   r"office|boutique|mirror)\b[^,.;]{0,60})", re.I)
+
+
+def _setting(instruction: str) -> str:
+    """The place named in the photo instruction ("in a bright bedroom with ..."), else a bright bedroom."""
+    m = _ROOM.search(instruction or "")
+    if not m or re.search(r"\bstudio\b|\bbackdrop\b|seamless", m.group(1), re.I):
+        return DEFAULT_ROOM
+    return "a real " + m.group(1).strip()
+
+
 # Daniel, 2026-12-29: the photo kept picture 1's dark brown studio, so the black set disappeared into it.
 TRY_PLACE = ("SETTING: the photo is taken in the place described just above (a bright bedroom with soft window "
              "daylight if none is given), with bright, even daylight on the outfit so its color and texture show "
@@ -2058,7 +2217,11 @@ def _edit_photo(png, instruction: str, job_id: str, t0: float, w: int, h: int, o
         text = instruction if not outfit else (
             fix + who + f"The outfit in picture 2, copy every detail of it: {outfit[:500]} "
             + instruction + " " + TRY_PLACE)
-        call = ImageEditor().edit.spawn(png, text, job_id, t0, w, h, seed + n)
+        if outfit and TRYON_PREP and isinstance(png, list) and len(png) == 2:
+            call = ImageEditor().tryon.spawn(png[0], png[1], text, job_id, t0, w, h, seed + n,
+                                             _setting(instruction))
+        else:
+            call = ImageEditor().edit.spawn(png, text, job_id, t0, w, h, seed + n)
         try:
             edited = call.get(timeout=1200)
         except BaseException:
@@ -3368,3 +3531,4 @@ async def submit(request: Request):
     else:
         raise HTTPException(status_code=400, detail="unsupported job type")
     return {"ok": True}
+
