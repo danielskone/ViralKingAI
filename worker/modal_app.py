@@ -1497,7 +1497,12 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                         "end_text": (script.get("cta") or scene.get("caption") or "").strip()[:60],
                     },
                 })
-            if rows and rows[0]["input"].get("model_shot") and len(rows) > 1:
+            if (rows and rows[0]["input"].get("wear") and rows[0]["input"].get("model_shot")
+                    and rows[0]["input"].get("avatar_path") and inp.get("photo_review", True) is not False):
+                # Daniel, 2026-12-29: clothing videos show the outfit photo first; the videos are only
+                # made after he approves it (Use this photo) or asks for another (Try another photo).
+                _new_review(sb, job["owner_id"], project_id, job_id, rows, seed=0)
+            elif rows and rows[0]["input"].get("model_shot") and len(rows) > 1:
                 # Make the product-in-hand photo once and start EVERY scene from it, so the
                 # same person holds the same product in every scene (on a cheap CPU container).
                 start_scenes.spawn(rows)
@@ -1972,14 +1977,16 @@ TRY_AGAIN = ("IMPORTANT: the last try left the person in their own clothes. Take
              "and dress them in the outfit from picture 2: {outfit} ")
 
 
-def _edit_photo(png, instruction: str, job_id: str, t0: float, w: int, h: int, outfit: str = "") -> bytes:
+def _edit_photo(png, instruction: str, job_id: str, t0: float, w: int, h: int, outfit: str = "",
+                tries: int = 3, seed: int = 0, keep_last: bool = False) -> bytes:
     """The model photo. For clothing (outfit given) it is checked and remade up to twice with another seed
     when the person still wears their own clothes; if every try fails, the scene stops before the costly video."""
-    tries = 3 if outfit else 1
+    tries = tries if outfit else 1
+    edited = b""
     for n in range(tries):
         text = instruction if not outfit else (
             (TRY_AGAIN.format(outfit=outfit[:300]) if n else f"The outfit in picture 2: {outfit[:300]} ") + instruction)
-        call = ImageEditor().edit.spawn(png, text, job_id, t0, w, h, n)
+        call = ImageEditor().edit.spawn(png, text, job_id, t0, w, h, seed + n)
         try:
             edited = call.get(timeout=1200)
         except BaseException:
@@ -1996,12 +2003,81 @@ def _edit_photo(png, instruction: str, job_id: str, t0: float, w: int, h: int, o
         if ok:
             return edited
         print(f"try {n + 1}: the outfit is not on the person, making the photo again", flush=True)
+    if keep_last:
+        raise OutfitNotWorn(edited)
     raise OutfitNotWorn("The outfit photo kept the avatar's own clothes after 3 tries. Try an avatar photo in "
                         "simple, fitted clothes, or a product photo that shows only the outfit.")
 
 
 class OutfitNotWorn(Exception):
     pass
+
+
+def _new_review(sb, owner_id: str, project_id: str, script_job_id: str, rows: list[dict], seed: int):
+    """Queue a 'check the outfit photo' job for a clothing run. Its input keeps the scene rows."""
+    job = sb.table("generation_jobs").insert({
+        "owner_id": owner_id, "project_id": project_id, "job_type": "photo", "status": "queued",
+        "input": {"review": True, "script_job_id": script_job_id, "seed": seed, "rows": rows},
+    }).execute().data[0]
+    sb.table("projects").update({"status": "generating"}).eq("id", project_id).execute()
+    review_photo.spawn(job["id"])
+    return job["id"]
+
+
+@app.function(image=gpu_image, secrets=secrets, timeout=1800)
+def review_photo(job_id: str):
+    """Makes the try-on photo for a clothing run and waits for the customer to approve it."""
+    sb = _sb()
+    job = _claim(sb, job_id)
+    if not job:
+        return
+    t0 = time.time()
+    inp = job["input"]
+    first = inp["rows"][0]["input"]
+    try:
+        w, h = SIZES.get(first.get("aspect_ratio", "9:16"), SIZES["9:16"])
+        png, instruction = _photo_request(sb, first["image_path"], first.get("avatar_path"),
+                                          first["model_shot"], w, h, wear=True)
+        _stage(sb, job_id, "making the outfit photo", t0)
+        note = ""
+        try:
+            edited = _edit_photo(png, instruction, job_id, t0, w, h,
+                                 outfit=first.get("outfit") or first.get("product_name") or "the outfit",
+                                 tries=2, seed=int(inp.get("seed") or 0), keep_last=True)
+        except OutfitNotWorn as e:
+            edited, note = e.args[0], "The check thinks she may still be in her own clothes. Look closely."
+        path = f"{job['owner_id']}/{job['project_id']}/generated/{job_id}-frame.png"
+        sb.storage.from_("media").upload(path, edited, {"content-type": "image/png", "upsert": "true"})
+        _finish(sb, job_id, output={"photo": path, "note": note}, gpu_seconds=round(time.time() - t0, 1))
+        # Waiting for the customer, not working: "draft" until they pick.
+        sb.table("projects").update({"status": "draft"}).eq("id", job["project_id"]).execute()
+    except Exception as e:  # noqa: BLE001
+        _finish(sb, job_id, error=e, gpu_seconds=round(time.time() - t0, 1))
+        sb.table("projects").update({"status": "failed"}).eq("id", job["project_id"]).execute()
+        raise
+
+
+def _review_action(action: str, job_id: str):
+    """The customer's answer on the outfit photo: 'approve' makes the videos from it, 'redo' makes another."""
+    sb = _sb()
+    job = sb.table("generation_jobs").select("*").eq("id", job_id).maybe_single().execute()
+    job = job.data if job else None
+    if not job or job["job_type"] != "photo" or not (job["input"] or {}).get("review") or job["status"] != "succeeded":
+        raise HTTPException(status_code=409, detail="photo not ready")
+    if (job["output"] or {}).get("answer"):
+        raise HTTPException(status_code=409, detail="already answered")
+    sb.table("generation_jobs").update({"output": {**job["output"], "answer": action}}).eq("id", job_id).execute()
+    rows = job["input"]["rows"]
+    if action == "redo":
+        _new_review(sb, job["owner_id"], job["project_id"], job["input"]["script_job_id"], rows,
+                    seed=int(job["input"].get("seed") or 0) + 2)
+        return {"ok": True}
+    frame = job["output"]["photo"]
+    for row in rows:
+        row["input"].update(image_path=frame, model_shot=None, avatar_path=None)
+    sb.table("projects").update({"status": "generating"}).eq("id", job["project_id"]).execute()
+    _queue_scenes(sb, rows)
+    return {"ok": True}
 
 
 @app.function(image=gpu_image, secrets=secrets, timeout=1800)
@@ -3181,6 +3257,8 @@ async def submit(request: Request):
         return _resize_job(body["resize"])
     if isinstance(body.get("studio"), dict):
         return _studio_job(body["studio"])
+    if body.get("review") in ("approve", "redo"):
+        return _review_action(body["review"], str(body.get("job_id", "")))
     job_id = str(body.get("job_id", ""))
     job = (
         _sb().table("generation_jobs").select("id, job_type, status")

@@ -58,6 +58,8 @@ export default function JobsPanel({ projectId, initial }: { projectId: string; i
           <span>
             {j.job_type === "script"
               ? "Writing script and scenes"
+              : j.job_type === "photo"
+              ? "Outfit photo for you to check"
               : `Scene ${(j.input?.scene_index ?? 0) + 1}${j.input?.caption ? ` · ${j.input.caption}` : ""}`}
           </span>
           <span className={j.status === "failed" ? "text-danger" : j.status === "succeeded" ? "text-gold" : "text-muted"} title={j.error ?? ""}>
