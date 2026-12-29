@@ -1694,6 +1694,11 @@ class ImageEditor:
         if body.sum() < 0.04 * cloth.sum():
             print("try-on prep: no model in the product photo, using it as is", flush=True)
             return img
+        # Bracelets and bangles sit on the wrists, next to the visible skin of the arms and hands: drop every
+        # clothes pixel close to that skin (2026-12-29 test: the bangles came through on the sleeve cuffs).
+        arms = Image.fromarray((np.isin(lab, self._ids(names, "arm")) * 255).astype(np.uint8))
+        near = max(5, int(0.025 * img.width)) // 2 * 2 + 1
+        cloth = cloth & ~(np.array(arms.filter(ImageFilter.MaxFilter(near))) > 0)
         mask = Image.fromarray((cloth * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(5)).filter(
             ImageFilter.GaussianBlur(1.5))
         out = Image.composite(img, Image.new("RGB", img.size, (255, 255, 255)), mask)
@@ -1743,7 +1748,7 @@ class ImageEditor:
                 "whole body from the top of her hair to her shoes is in the photo, with space above and below. "
                 f"Replace the entire background, including any plain white, gray or studio wall, with {setting}. "
                 "Keep her face, hair, skin tone, body, pose and the outfit (its collar, buttons, pockets, fabric "
-                "texture and color) exactly the same. No bracelets, bangles, rings or extra jewelry. One person."
+                "texture and color) exactly the same. Bare wrists: no bracelets, bangles, watches or rings. One person."
                 + PHOTO_SKIN)
         buf = io.BytesIO()
         canvas.save(buf, "PNG")
