@@ -3532,35 +3532,3 @@ async def submit(request: Request):
         raise HTTPException(status_code=400, detail="unsupported job type")
     return {"ok": True}
 
-
-# TEMP photo-only try-on test (removed before the PR). Results go to private storage + the private
-# tmp_tryon table, never to the public log.
-import uuid as _uuid
-JOB = "00099cac-4392-40ab-824a-523bcdac8ca1"
-
-
-@app.function(image=gpu_image, secrets=secrets, timeout=1800)
-def tryon_test(seeds: str = "0,1"):
-    sb = _sb()
-    job = sb.table("generation_jobs").select("*").eq("id", JOB).single().execute().data
-    first = job["input"]["rows"][0]["input"]
-    w, h = SIZES["9:16"]
-    png, instruction = _photo_request(sb, first["image_path"], first.get("avatar_path"), first["model_shot"], w, h, wear=True)
-    person, outfit = _no_clothes(first.get("person") or ""), first.get("outfit") or ""
-    who = f"The person in picture 1: {person[:300]} Keep exactly this face, hair and skin tone. "
-    text = who + f"The outfit in picture 2, copy every detail of it: {outfit[:500]} " + instruction + " " + TRY_PLACE
-    tag = _uuid.uuid4().hex
-    ed = ImageEditor()
-    for sd in [int(x) for x in seeds.split(",")]:
-        t = time.time()
-        outs = ed.tryon.remote(png[0], png[1], text, "", 0.0, w, h, sd, _setting(instruction), True)
-        print(f"seed {sd}: {time.time() - t:.0f} s", flush=True)
-        for name, b in zip(["avatar", "product", "first", "final"], outs):
-            path = f"{job['owner_id']}/tmp-tryon/{tag}/s{sd}-{name}.png"
-            sb.storage.from_("media").upload(path, b, {"content-type": "image/png", "upsert": "true"})
-            url = sb.storage.from_("media").create_signed_url(path, 86400)
-            url = url.get("signedURL") or url.get("signedUrl") or url.get("signed_url")
-            sb.table("tmp_tryon").insert({"label": f"s{sd}-{name}", "url": url}).execute()
-    print("done", flush=True)
-
-
