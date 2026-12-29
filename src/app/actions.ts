@@ -169,6 +169,36 @@ async function submitToWorker(jobId: string): Promise<string | null> {
   }
 }
 
+/** Clothing videos stop at the outfit photo: "approve" makes the videos from it, "redo" makes another photo. */
+export async function reviewPhoto(formData: FormData) {
+  const jobId = String(formData.get("job_id") ?? "");
+  const answer = formData.get("answer") === "redo" ? "redo" : "approve";
+  const supabase = await createClient();
+  // RLS: only the caller's own photo job is found.
+  const { data: job } = await supabase.from("generation_jobs").select("id, project_id, job_type, status").eq("id", jobId).maybeSingle();
+  if (!job || job.job_type !== "photo" || job.status !== "succeeded") return;
+  const url = process.env.WORKER_SUBMIT_URL;
+  const secret = process.env.WORKER_SHARED_SECRET;
+  let failure: string | null = null;
+  if (!url || !secret) failure = "The GPU worker isn't connected yet (WORKER_SUBMIT_URL is not set).";
+  else {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
+        body: JSON.stringify({ review: answer, job_id: jobId }),
+        cache: "no-store",
+      });
+      if (res.status === 429) failure = "Modal paused the GPU worker (spend limit reached). Raise the limit at modal.com/settings/usage, then try again.";
+      else if (!res.ok && res.status !== 409) failure = `GPU worker refused the job (${res.status}).`;
+    } catch (e) {
+      failure = `Could not reach the GPU worker: ${(e as Error).message}`;
+    }
+  }
+  revalidatePath(`/projects/${job.project_id}`);
+  if (failure) redirect(`/projects/${job.project_id}?error=${encodeURIComponent(failure)}`);
+}
+
 /** One-step create: new project from the composer, attach the chosen product/avatar, start the AI. */
 export async function createAndGenerate(formData: FormData) {
   // An empty idea is fine: the AI script writer then picks a strong concept for the product/avatar.

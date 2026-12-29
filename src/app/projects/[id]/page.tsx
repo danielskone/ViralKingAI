@@ -6,7 +6,7 @@ import JobsPanel from "@/components/JobsPanel";
 import { createClient, getSessionUser } from "@/lib/supabase/server";
 import { latestRun } from "@/lib/jobs";
 import { isVideo, withUrls } from "@/lib/library";
-import { deleteAsset, deleteProject, startGeneration } from "@/app/actions";
+import { deleteAsset, deleteProject, reviewPhoto, startGeneration } from "@/app/actions";
 import { Arrow, Box, Film, Trash, User } from "@/components/icons";
 import DeleteButton from "@/components/DeleteButton";
 import Spinner from "@/components/Spinner";
@@ -52,12 +52,21 @@ export default async function ProjectPage({
   const busy = run.some((j) => j.status === "queued" || j.status === "running");
   const lastScript = run.find((j) => j.job_type === "script");
   // What the AI is doing right now, shown next to the spinner.
-  const sceneJobs = run.filter((j) => j.job_type !== "script");
+  // Clothing runs stop at an outfit photo for the customer to check before any video is made.
+  const reviewJob = run.find((j) => j.job_type === "photo" && (j.input as { review?: boolean } | null)?.review);
+  const reviewOut = (reviewJob?.output ?? null) as { photo?: string; note?: string; answer?: string } | null;
+  const reviewPending = reviewJob?.status === "succeeded" && !reviewOut?.answer && !!reviewOut?.photo;
+  const reviewUrl = reviewPending && reviewOut?.photo
+    ? (await supabase.storage.from("media").createSignedUrl(reviewOut.photo, 3600)).data?.signedUrl ?? null
+    : null;
+  const sceneJobs = run.filter((j) => j.job_type !== "script" && j.job_type !== "photo");
   const scenesDone = sceneJobs.filter((j) => j.status === "succeeded").length;
   const motionJob = run.find((j) => j.job_type === "motion" && (j.status === "queued" || j.status === "running"));
   const motionStage = (motionJob?.output as { stage?: string } | null)?.stage;
   const stage = motionJob
     ? `Motion control: ${motionStage ?? "starting the GPU"}… (about 6 minutes for 5 seconds)`
+    : reviewJob && (reviewJob.status === "queued" || reviewJob.status === "running")
+    ? "Making the outfit photo for you to check…"
     : !sceneJobs.length
     ? "Writing your script…"
     : scenesDone < sceneJobs.length
@@ -115,6 +124,29 @@ export default async function ProjectPage({
         <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
           {/* Results */}
           <section className="space-y-4">
+            {reviewPending && (
+              <div className="gold-ring space-y-3 rounded-2xl border border-gold/50 bg-card p-4">
+                <p className="eyebrow">Check the outfit photo</p>
+                <p className="text-sm text-foreground">Is she wearing your outfit, with nothing in her hands? The video only starts after you say yes.</p>
+                {reviewOut?.note && <p className="text-sm text-danger">{reviewOut.note}</p>}
+                {reviewUrl && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={reviewUrl} alt="Outfit photo" className={"w-full rounded-xl object-contain " + (tall ? "mx-auto max-w-sm " : "") + ratioClass} />
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <form action={reviewPhoto}>
+                    <input type="hidden" name="job_id" value={reviewJob!.id} />
+                    <input type="hidden" name="answer" value="approve" />
+                    <button className="btn">Use this photo, make the video</button>
+                  </form>
+                  <form action={reviewPhoto}>
+                    <input type="hidden" name="job_id" value={reviewJob!.id} />
+                    <input type="hidden" name="answer" value="redo" />
+                    <button className="btn-ghost">Try another photo (about 10¢)</button>
+                  </form>
+                </div>
+              </div>
+            )}
             {busy && clips.length > 0 && (
               <div className="panel flex items-center gap-3 px-4 py-3">
                 <Spinner className="h-6 w-6 shrink-0" />
@@ -169,7 +201,7 @@ export default async function ProjectPage({
                 </div>
               )
             )}
-            <JobsPanel key={lastScript?.id ?? "none"} projectId={project.id} initial={(jobs ?? []).map((j) => ({ ...j, output: undefined }))} />
+            <JobsPanel key={`${lastScript?.id ?? "none"}-${run.length}-${reviewOut?.answer ?? ""}`} projectId={project.id} initial={(jobs ?? []).map((j) => ({ ...j, output: undefined }))} />
           </section>
 
           {/* Generate */}
