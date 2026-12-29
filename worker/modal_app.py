@@ -1400,11 +1400,18 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                     person_desc = self._describe_person(face, clothes=not _is_clothing(product_desc))
                 except Exception as pe:  # noqa: BLE001
                     print(f"could not describe the avatar photo: {pe!r}", flush=True)
+            if _is_clothing(product_desc):
+                idea = _no_holding(idea)
             script = self._write(project["title"], project.get("offer_description") or "", idea, subject, n,
                                  talk=bool(voice), narrator=narrator, style=style, enhance=enhance, minimal=minimal, product_name=(inp.get("product_name") or "").strip()[:120],
                                  product_desc=product_desc, person_desc=person_desc,
                                  cta_line=(inp.get("cta_line") or "").strip()[:120])
             script["product"] = product_desc
+            if _is_clothing(product_desc):
+                for sc in script["scenes"]:
+                    for key in ("prompt", "first_frame"):
+                        if sc.get(key):
+                            sc[key] = _no_holding(sc[key])
             # The writer sometimes returns fewer scenes than asked (one long scene instead of two
             # 5-second ones). When the customer wrote a line for every scene, repeat the last shot
             # so each line gets its own scene.
@@ -1813,7 +1820,9 @@ TRY_ON = (
     "face fully inside the picture with space above the hair. The face appears only once. No split screen, no collage. "
     "Her hands are empty (relaxed, on the hips or in the pockets): there is only ONE copy of the outfit in the "
     "picture, the one she wears, never a second or smaller copy held in her hands, hanging from her arm or floating "
-    "beside her. "
+    "beside her. Picture 2 may be a shop screenshot with several small views, a hanger or a flat-lay of the same "
+    "outfit: those are all the ONE outfit she now wears. Never paste picture 2, a thumbnail, a hanger, folded "
+    "clothes or any copy of the outfit anywhere into the new photo. "
 )
 
 # Daniel, 2026-12-28: in a clothing video she wore the set AND held a small second copy of it beside her face.
@@ -1828,6 +1837,40 @@ _HOLD_PART = re.compile(
 _HOLD_WHERE = re.compile(
     r"\s*\b(up\s+)?(beside|next to|in front of|against|up to|toward)\s+(her|his|their|the)\s+(face|chest|body|camera|lens)\b",
     re.I)
+
+
+# Daniel, 2026-12-29: a doll-sized copy of the outfit still floated beside her and she lifted it. The idea
+# ("holds the product up beside her face", from the ready-made scripts) went into the writer, so the video
+# prompt asked for it too. For clothing, every "holds the product/outfit up" becomes showing off what she wears.
+_HOLD_VERB = re.compile(
+    r"\b(?:holds?|holding|held|lifts?|lifting|raises?|raising|carr(?:y|ies|ying)|shows?|showing)\s+(?:up\s+)?"
+    r"(?:the|this|that|her|his|their|a|an)\s+(?:[\w-]+\s+){0,4}?"
+    r"(?:product|outfit|set|clothes|clothing|jacket|hoodie|sweater|sweatshirt|top|pants|trousers|joggers|dress|"
+    r"garment|piece|look|cardigan|coat)s?\b"
+    r"(?:\s+up)?(?:\s+(?:close\s+)?(?:beside|next to|in front of|against|up to|toward|towards|to)\s+(?:her|his|their|the)\s+"
+    r"(?:face|chest|body|camera|lens))*", re.I)
+
+
+def _no_holding(text: str) -> str:
+    """For clothing: every 'holds the product up beside her face' becomes showing off the outfit she wears."""
+    def repl(m):
+        verb = m.group(0).split()[0].lower()
+        if verb.endswith("ing") or verb == "held":
+            v = "showing"
+        elif verb.endswith("s"):
+            v = "shows"
+        else:
+            v = "show"
+        return f"{v} off the outfit they are wearing"
+    out = _HOLD_VERB.sub(repl, text or "")
+    out = re.sub(r"\b(?:holding|holds?)\s+it\s+up\b[^,.;]*", "showing off the outfit", out, flags=re.I)
+    return out
+
+
+# Added to every clothing scene's video prompt.
+WEAR_SHOT = (" She is wearing the outfit and her hands are empty: there is only one copy of the outfit, the one on "
+             "her body, never a second or smaller copy, a hanger or folded clothes anywhere in the shot. Her whole "
+             "body, head to shoes, stays in the frame the whole time and the camera never moves in closer.")
 
 
 def _wear_only(instruction: str) -> str:
@@ -1924,6 +1967,10 @@ def make_scene(job_id: str):
     if not job:
         return
     inp, project_id = job["input"], job["project_id"]
+    if inp.get("wear"):
+        # Clothing: never ask the video model to hold the outfit up (that drew a second, tiny copy).
+        wp = _no_holding(inp.get("prompt") or "").rstrip()
+        inp = {**inp, "prompt": wp + ("" if wp.endswith((".", "!", "?", "'", '"')) else ".") + WEAR_SHOT}
     t0 = time.time()
     _stage(sb, job_id, "started", t0)
     photo_note = ""
@@ -1967,7 +2014,7 @@ def make_scene(job_id: str):
         data, voice_mode = None, None
         # Scenes with the product in them get the "hold it, don't take it apart" rule. Older jobs
         # have no holds_product flag, so a product-in-hand photo counts too.
-        holds = bool(inp.get("holds_product") or inp.get("model_shot"))
+        holds = bool(inp.get("holds_product") or inp.get("model_shot")) and not inp.get("wear")
         narrate_it = bool(inp.get("narrator") and inp.get("voice") and inp.get("line"))
         if narrate_it:
             voice_mode = "narrator"  # silent picture first, the voice-over is added below
