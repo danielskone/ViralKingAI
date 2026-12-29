@@ -30,6 +30,14 @@ export const UGC_SCRIPTS: UgcScript[] = [
       "Scene 6: the lavender outfit again with an oversized beige button cardigan layered on top, she pulls the cardigan open and closed and smiles at the camera.\n" +
       "She looks like a real human filmed on a phone, not CGI: natural skin texture with visible pores, fine peach fuzz, tiny natural imperfections and soft natural shine, no airbrushing, no smooth plastic or waxy skin, no doll face. " +
       "Bright soft even daylight, tripod shot with slow gentle push-ins, tack-sharp fabric detail, true-to-life colors, no text on screen." },
+  // Daniel's olive hoodie try-on reference (2026-12-27 recording): hair flip, hands in pockets, look back,
+  // hood up and a wink. Silent, word for word (Enhance off). Trim each 5 s scene to 4 s for 8 s total.
+  // It never mentions on-screen text on purpose: naming text makes the video model draw garbled words.
+  { label: "8-second hoodie try-on", hint: "8 s · 2 scenes · silent, trim each to 4 s", scenes: 2, silent: true, aspect: "9:16", enhance: false,
+    text: "A silent outfit try-on video, vertical. Same woman, same outfit and same room in both scenes.\n" +
+      "Scene 1: the woman from the avatar photo stands full body, barefoot, in the matching hoodie and jogger set, in a bright bedroom with white walls and doors, a black slatted wall panel, a black dresser with candles and a cream rug. She flips her hair, slides both hands into her pockets, then turns to look back over her shoulder so the back of the hoodie and joggers show, and smiles.\n" +
+      "Scene 2: same spot and framing, she pulls the hood up over her head with both hands, smiles and winks at the camera, then lets the hood fall back and smooths the front of the hoodie with her hands.\n" +
+      "Phone on a tripod at chest height, static camera, soft natural window daylight, true-to-life fabric color and texture, tack-sharp outfit detail, real human skin with visible pores and natural imperfections, no airbrushing, no plastic skin." },
   // Learned from Daniel's "Viral Attraction" TV commercial (2026-12-02): a host welcomes you by brand name,
   // walks through how it works step by step ("First... Then... After..."), and ends "below today".
   { label: "TV commercial", hint: "30 s · 6 scenes · polished host, wide 16:9", scenes: 6, style: "tv", aspect: "16:9",
