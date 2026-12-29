@@ -1,69 +1,136 @@
 import Link from "next/link";
 import AppShell from "@/components/AppShell";
-import { Box, Check, Crown, Film, Layers, Mic, Ratio, Sparkle, User } from "@/components/icons";
+import { Box, Check, Crown, Film, Media, Mic, Sparkle, User } from "@/components/icons";
 
 export const metadata = { title: "Tutorial · ViralKing AI" };
 
-type Step = { icon: React.ReactNode; title: string; body: React.ReactNode; tip?: string; cta?: { href: string; label: string } };
+// Daniel, 2026-12-29: "cover everything from start to end how to use ViralKing AI", in simple numbered
+// steps with a link to each page. Keep the button names here the same as the real ones in the app.
+type Part = { id: string; icon: React.ReactNode; title: string; intro: string; steps: React.ReactNode[]; tip?: string; links?: { href: string; label: string }[] };
 
-const STEPS: Step[] = [
+const PARTS: Part[] = [
   {
-    icon: <Box className="h-5 w-5" />,
-    title: "Add your product",
-    body: <>Go to <b>Products</b> and tap <b>Add product</b>. Upload a clean photo of what you sell, or paste a product link (Amazon, TikTok Shop, Shopify) and the app grabs the photo for you.</>,
-    tip: "A plain white or simple background works best.",
-    cta: { href: "/media?tab=products", label: "Open Products" },
+    id: "setup", icon: <Box className="h-5 w-5" />, title: "Add your product and avatar",
+    intro: "Do this once. Everything you add is saved for every future video.",
+    steps: [
+      <>Open <b>Products</b> and tap <b>Add product</b>. Upload a clean photo of what you sell, or paste a product link (Amazon, TikTok Shop, Shopify) and the app grabs the photo.</>,
+      <>Open <b>Avatars</b> and tap <b>New avatar</b>. Upload a photo of the person who stars in your videos: you, a spokesperson or a model.</>,
+      <>Tap a name under a photo to rename it, so it&apos;s easy to find later.</>,
+    ],
+    tip: "Product: a plain background, and only one view of it (crop shop screenshots). Avatar: a clear, chest-up photo where the face is big.",
+    links: [{ href: "/media?tab=products", label: "Open Products" }, { href: "/media?tab=avatars", label: "Open Avatars" }],
   },
   {
-    icon: <User className="h-5 w-5" />,
-    title: "Add an avatar",
-    body: <>Go to <b>Avatars</b> and tap <b>New avatar</b>. This is the person who stars in your ad: you, a spokesperson or a model. The same face is used in every scene.</>,
-    tip: "Use a chest-up photo where the face is big and clear. Full-body photos make lip sync fail.",
-    cta: { href: "/media?tab=avatars", label: "Open Avatars" },
+    id: "ad", icon: <Sparkle className="h-5 w-5" />, title: "Make an AI ad",
+    intro: "The AI writes the script, films each scene, and adds the voice with moving lips.",
+    steps: [
+      <>Open <b>Create</b>. Make sure <b>Mode</b> says <b>AI ad</b>.</>,
+      <>Tap <b>Product</b> and <b>Avatar</b> and pick one of each.</>,
+      <>Write what should happen in the big box. Or tap <b>Write it for me</b>, one of the <b>or try</b> ideas, or <b>UGC scripts</b> for a ready-made script (see the next part).</>,
+      <>Want exact words? Put them in quote marks, like: She says &quot;I love this! Tap the link below.&quot; Each sentence becomes one scene.</>,
+      <>Optional: tap <b>Enhance prompt</b> and the AI rewrites your idea in more detail. You can read and edit it, or tap <b>Undo</b>.</>,
+      <>Pick <b>Format</b> (Vertical 9:16 for TikTok, Reels and Shorts), <b>Scenes</b> (each is about 5 seconds), and <b>Voice</b> (tap play to hear it, or pick Silent).</>,
+      <>With a voice, pick a <b>Call to action</b>. Tap <b>Narrator</b> if you want a voice-over while she just acts, without talking on camera.</>,
+      <>Optional: <b>Caption</b> adds words that stay on screen. <b>Quality</b> sets 720p, 1080p, 2K or 4K. <b>Thinking</b>: Minimal is a little faster and cheaper.</>,
+      <>Tap the round gold arrow. The app opens your project page. You can close the app while it works.</>,
+    ],
+    tip: "Fewer scenes is faster and cheaper. A 1-scene video takes about 5 to 10 minutes.",
+    links: [{ href: "/dashboard", label: "Open Create" }],
   },
   {
-    icon: <Sparkle className="h-5 w-5" />,
-    title: "Describe your ad",
-    body: <>On <b>Create</b>, type what should happen in the box, or tap <b>Write it for me</b>. Tap the small arrow next to it to see every ready-made idea.</>,
-    tip: "Want exact words? Put them in quote marks, like: She says: \"I love these! Tap the link below and grab yours!\" Each sentence becomes one scene.",
+    id: "scripts", icon: <Mic className="h-5 w-5" />, title: "Use a ready-made script",
+    intro: "Scripts fill in the idea, scenes, voice and format for you.",
+    steps: [
+      <>On <b>Create</b>, tap <b>UGC scripts</b>, under the big box.</>,
+      <>Pick one, like <b>Quick result + sale</b>, <b>TV commercial</b>, <b>Narrator commercial</b>, <b>8-second hoodie try-on</b> or <b>TikTok winter clothing video</b>.</>,
+      <>For talking outfit videos, open <b>Stop-the-scroll hooks</b> at the bottom of the menu and pick one of the 30 lines.</>,
+      <>Change any words you like, then tap the gold arrow.</>,
+    ],
+    links: [{ href: "/dashboard", label: "Open Create" }],
   },
   {
-    icon: <Ratio className="h-5 w-5" />,
-    title: "Pick your settings",
-    body: (
-      <ul className="mt-1 space-y-1.5">
-        <li className="flex gap-2"><Box className="mt-0.5 h-4 w-4 shrink-0 text-gold" /><span><b>Product</b> and <b>Avatar</b>: tap each and choose one.</span></li>
-        <li className="flex gap-2"><Ratio className="mt-0.5 h-4 w-4 shrink-0 text-gold" /><span><b>Format</b>: Vertical 9:16 for TikTok, Reels and Shorts.</span></li>
-        <li className="flex gap-2"><Layers className="mt-0.5 h-4 w-4 shrink-0 text-gold" /><span><b>Scenes</b>: each is about 5 seconds. 3 scenes is about 15 seconds.</span></li>
-        <li className="flex gap-2"><Mic className="mt-0.5 h-4 w-4 shrink-0 text-gold" /><span><b>Voice</b>: tap the play button to hear each one. Pick Silent for no talking.</span></li>
-      </ul>
-    ),
+    id: "clothing", icon: <Crown className="h-5 w-5" />, title: "Make a clothing video (with a photo check)",
+    intro: "For clothes, you see and approve a photo of her wearing your outfit first, so you never pay for a video with the wrong outfit.",
+    steps: [
+      <>On <b>Create</b>, pick the outfit as the <b>Product</b> and the woman who will wear it as the <b>Avatar</b>.</>,
+      <>Pick a script from <b>UGC scripts</b> (a try-on or a Stop-the-scroll hook), then tap the gold arrow.</>,
+      <>The project page shows <b>Making the outfit photo for you to check…</b>. This takes about 2 to 4 minutes and costs about 10¢. No video is made yet.</>,
+      <>Look at the <b>Check the outfit photo</b> box. Is she wearing your exact outfit, with nothing in her hands and no second copy of it anywhere?</>,
+      <>If yes, tap <b>Use this photo, make the video</b>. If not, tap <b>Try another photo</b> (about 10¢ more) and check the new one.</>,
+    ],
+    tip: "The video only starts after you approve the photo.",
+    links: [{ href: "/dashboard", label: "Make a clothing video" }],
   },
   {
-    icon: <Crown className="h-5 w-5" />,
-    title: "Tap the gold arrow to generate",
-    body: <>Your AI writes the script, puts the product in the avatar&apos;s hands (or, for clothing, dresses her in it), films each scene and adds the voice with moving lips. You can close the app while it works.</>,
-    tip: "It takes about 15 to 30 minutes. Fewer scenes is faster and cheaper.",
+    id: "project", icon: <Film className="h-5 w-5" />, title: "Watch, save and remake",
+    intro: "Every video gets its own project page. Your projects are listed in the menu on the left.",
+    steps: [
+      <>Open your project. While it works, the box shows each step, like <b>Writing your script…</b> and <b>Filming scene 1 of 2…</b>.</>,
+      <>When every scene is done, they are joined into one video under <b>Your full video</b>. Tap <b>Save full video</b>.</>,
+      <>Each scene is also under <b>Scenes</b> with its own <b>Save video</b> button.</>,
+      <>To try again, change the words in <b>Generate again</b> on the right and tap <b>Generate</b>. The same product and avatar are kept.</>,
+      <>To delete a video or the whole project, tap <b>Delete</b>. You&apos;ll be asked first.</>,
+    ],
   },
   {
-    icon: <Film className="h-5 w-5" />,
-    title: "Save and post",
-    body: <>Open your project. When all scenes are done, they are joined into one video at the top. Tap <b>Save full video</b>, then post it to TikTok, Instagram or YouTube.</>,
-    tip: "The last scene ends with your real product photo and the call to action.",
+    id: "editor", icon: <Film className="h-5 w-5" />, title: "Edit your video",
+    intro: "A timeline editor like Final Cut, right in the app.",
+    steps: [
+      <>On a project page, tap <b>Open editor</b> at the top.</>,
+      <>Drag clips to move them, and drag their edges to trim. Press <b>S</b> (the Blade) to cut a clip where the playhead is.</>,
+      <>Drag a look, effect or transition from the left onto a clip. Use <b>Text on this clip</b> in the Inspector to add words.</>,
+      <>Drag the audio line up or down to change the volume, and use the fade handles for fade in and out.</>,
+      <>Tap <b>Export video</b>. The finished video shows on your project page.</>,
+    ],
+  },
+  {
+    id: "studio", icon: <Sparkle className="h-5 w-5" />, title: "UGC Studio: one step at a time",
+    intro: "Make a few photos, keep your favorite, bring it to life, then add the words that sell.",
+    steps: [
+      <>Open <b>UGC Studio</b> in the menu.</>,
+      <>Pick <b>1. Your product</b> and <b>2. Your creator</b>. For clothing, answer <b>Is it clothing?</b> with <b>She wears it</b>. Otherwise pick <b>She holds it</b>.</>,
+      <>Choose <b>3. Where is she?</b> and add anything else in the optional box. Then tap <b>Make photos</b>.</>,
+      <>Under <b>Pick your favorite photo</b>, tap the best one.</>,
+      <>Choose <b>How does she move?</b>, the <b>Length</b> and the <b>Quality</b>, then tap <b>Bring it to life</b>. The price shows on the button.</>,
+      <>Add <b>Words on screen</b>: a <b>Hook</b> at the top and a <b>Call to action</b> at the bottom.</>,
+      <>When <b>Your video is ready</b>, tap <b>Download video</b> and pick 720P, 1080P (best for TikTok) or 4K. Or tap <b>Fine-tune in the editor</b>.</>,
+    ],
+    links: [{ href: "/studio", label: "Open UGC Studio" }],
+  },
+  {
+    id: "motion", icon: <User className="h-5 w-5" />, title: "Motion control: copy a video's moves",
+    intro: "Your character does the same dance, walk or pose as a video you upload.",
+    steps: [
+      <>Open <b>Create</b> and set <b>Mode</b> to <b>Motion control</b>.</>,
+      <>Tap <b>Motion video</b> and upload or pick a clip of someone dancing, talking or posing. Up to 10 seconds is used.</>,
+      <>Tap <b>Character</b> and pick the photo of who should do the moves.</>,
+      <>Pick <b>Length</b> (5 seconds is about $0.50, 10 seconds about $1) and <b>Quality</b> (Fast 480p is the cheapest).</>,
+      <>Optional: describe the look, like &quot;bright bedroom, soft daylight&quot;. Then tap the gold arrow.</>,
+    ],
+    tip: "5 seconds takes about 6 minutes.",
+    links: [{ href: "/dashboard", label: "Open Create" }],
+  },
+  {
+    id: "media", icon: <Media className="h-5 w-5" />, title: "Find everything in All media",
+    intro: "Every photo, video and finished ad in one place.",
+    steps: [
+      <><b>Uploads</b>: everything you&apos;ve uploaded. Tap <b>Upload media</b> to add more.</>,
+      <><b>Generations</b>: every video the AI made, from every project.</>,
+      <><b>Liked</b>: tap the heart on any video to keep it here.</>,
+      <><b>Avatars</b> and <b>Products</b>: the same lists as in step 1.</>,
+    ],
+    links: [{ href: "/media?tab=generations", label: "Open Generations" }],
+  },
+  {
+    id: "post", icon: <Check className="h-5 w-5" />, title: "Post it",
+    intro: "Your saved video is ready for any app.",
+    steps: [
+      <>Save the video to your phone (<b>Save full video</b> or <b>Download video</b>).</>,
+      <>Open TikTok, Instagram or YouTube and upload it as a new post.</>,
+      <>For TikTok Shop, link your product in the post, so the &quot;tap the cart&quot; line matches.</>,
+    ],
   },
 ];
-
-// Daniel, 2026-12-29: clothing videos stop at an outfit photo he approves before any video is made.
-const CLOTHING: { title: string; body: React.ReactNode }[] = [
-  { title: "Pick your outfit and avatar", body: <>On <b>Create</b>, tap <b>Product</b> and pick the outfit photo, then tap <b>Avatar</b> and pick the woman who will wear it. Use a product photo that shows only the outfit (crop shop screenshots down to one view).</> },
-  { title: "Pick a script", body: <>Tap <b>UGC scripts</b>. Choose <b>8-second hoodie try-on</b> or <b>TikTok winter clothing video</b> for a silent try-on, or open <b>Stop-the-scroll hooks</b> at the bottom for a talking video.</> },
-  { title: "Tap the gold arrow", body: <>The app opens your project page and makes a photo of her wearing your outfit. This takes about 2 to 4 minutes and costs about 10¢. No video is made yet.</> },
-  { title: "Check the photo", body: <>On the project page, look at the <b>Check the outfit photo</b> box. Is she wearing your exact outfit, with nothing in her hands and no second copy of it anywhere?</> },
-  { title: "Approve it or try again", body: <>If it looks right, tap <b>Use this photo, make the video</b>. If not, tap <b>Try another photo</b> (about 10¢ more) and check the new one. The video only starts after you approve.</> },
-  { title: "Wait, then save", body: <>The video takes about 5 to 10 minutes. When it&apos;s done it shows at the top of the project page. Tap <b>Save full video</b>.</> },
-];
-
-const PROMPT = `UGC TikTok Shop style. She holds the product in a cozy living room, smiles at the camera, warm lighting, slow handheld push-in. She says: "Okay, I found the cutest gift of the year. Everyone I gave this to loved it. Tap the link below and grab yours!"`;
 
 export default function TutorialPage() {
   return (
@@ -71,62 +138,53 @@ export default function TutorialPage() {
       <div className="mx-auto max-w-3xl px-4 py-10 sm:py-14">
         <p className="eyebrow">Tutorial</p>
         <h1 className="font-display mt-2 text-3xl font-extrabold tracking-tight sm:text-5xl">
-          Your first ad in <span className="gold-text">6 steps</span>
+          How to use <span className="gold-text">ViralKing AI</span>
         </h1>
-        <p className="mt-3 max-w-xl text-muted">Everything you need to go from a product photo to a finished video you can post.</p>
+        <p className="mt-3 max-w-xl text-muted">Everything, from your first product photo to a posted video. Tap a part to jump to it.</p>
 
-        <ol className="mt-10 space-y-4">
-          {STEPS.map((s, i) => (
-            <li key={s.title} className="panel flex gap-4 p-5">
-              <div className="flex flex-col items-center gap-2">
+        <nav className="mt-6 flex flex-wrap gap-2">
+          {PARTS.map((p, i) => (
+            <a key={p.id} href={`#${p.id}`} className="chip">{i + 1}. {p.title}</a>
+          ))}
+        </nav>
+
+        <ol className="mt-8 space-y-4">
+          {PARTS.map((p, i) => (
+            <li key={p.id} id={p.id} className={"scroll-mt-20 p-5 " + (p.id === "clothing" ? "gold-ring rounded-2xl border border-gold/40 bg-card" : "panel")}>
+              <div className="flex items-center gap-3">
                 <span className="gold-bg flex h-9 w-9 shrink-0 items-center justify-center rounded-full font-display text-sm font-bold text-black">{i + 1}</span>
-                {i < STEPS.length - 1 && <span className="w-px flex-1 bg-gold/20" />}
+                <h2 className="flex items-center gap-2 font-display text-lg font-bold"><span className="text-gold">{p.icon}</span>{p.title}</h2>
               </div>
-              <div className="min-w-0 flex-1">
-                <h2 className="flex items-center gap-2 font-display text-lg font-bold"><span className="text-gold">{s.icon}</span>{s.title}</h2>
-                <div className="mt-1.5 text-sm leading-relaxed text-foreground/85">{s.body}</div>
-                {s.tip && (
-                  <p className="mt-3 flex gap-2 rounded-xl border border-gold/20 bg-gold/5 px-3 py-2 text-xs leading-relaxed text-gold-light">
-                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />{s.tip}
-                  </p>
-                )}
-                {s.cta && <Link href={s.cta.href} className="chip mt-3 inline-flex">{s.cta.label} →</Link>}
-              </div>
+              <p className="mt-2 text-sm text-muted">{p.intro}</p>
+              <ol className="mt-3 space-y-2">
+                {p.steps.map((s, j) => (
+                  <li key={j} className="flex gap-3 text-sm leading-relaxed text-foreground/85">
+                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-gold/40 text-[11px] font-bold text-gold">{j + 1}</span>
+                    <span className="min-w-0">{s}</span>
+                  </li>
+                ))}
+              </ol>
+              {p.tip && (
+                <p className="mt-3 flex gap-2 rounded-xl border border-gold/20 bg-gold/5 px-3 py-2 text-xs leading-relaxed text-gold-light">
+                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />{p.tip}
+                </p>
+              )}
+              {p.links && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {p.links.map((l) => <Link key={l.href + l.label} href={l.href} className="chip">{l.label} →</Link>)}
+                </div>
+              )}
             </li>
           ))}
         </ol>
 
-        <section id="clothing" className="gold-ring mt-8 rounded-2xl border border-gold/40 bg-card p-5">
-          <p className="eyebrow">Clothing videos</p>
-          <h2 className="font-display mt-1 text-xl font-bold">Outfit try-on in 6 steps, with a photo check</h2>
-          <p className="mt-1 text-sm text-muted">For clothes, you see and approve the outfit photo first, so you never pay for a video with the wrong outfit.</p>
-          <ol className="mt-4 space-y-3">
-            {CLOTHING.map((c, i) => (
-              <li key={c.title} className="flex gap-3">
-                <span className="gold-bg flex h-7 w-7 shrink-0 items-center justify-center rounded-full font-display text-xs font-bold text-black">{i + 1}</span>
-                <div className="min-w-0 text-sm leading-relaxed text-foreground/85"><b className="text-foreground">{c.title}.</b> {c.body}</div>
-              </li>
-            ))}
-          </ol>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Link href="/dashboard" className="btn">Make a clothing video</Link>
-            <Link href="/media?tab=products" className="chip">Open Products →</Link>
-          </div>
-        </section>
-
-        <section className="panel mt-4 p-5">
-          <h2 className="font-display text-lg font-bold">A prompt that works</h2>
-          <p className="mt-1 text-sm text-muted">Copy this into the box on Create to try it. Swap the words in quotes for your own.</p>
-          <p className="mt-3 rounded-xl bg-panel p-3 text-sm leading-relaxed">{PROMPT}</p>
-        </section>
-
         <section className="panel mt-4 p-5">
           <h2 className="font-display text-lg font-bold">Good to know</h2>
           <ul className="mt-2 space-y-2 text-sm text-foreground/85">
-            <li>• Each scene is a 5-second clip. More scenes means a longer video, more time and more cost.</li>
-            <li>• Lines over about 14 words per scene get cut, so keep each sentence short.</li>
-            <li>• If her lips don&apos;t move in a scene, the face was too small in that shot. A closer avatar photo fixes it.</li>
-            <li>• Videos are 720p. Every finished video is saved in <Link href="/media?tab=generations" className="text-gold hover:underline">All media</Link>.</li>
+            <li>• Each scene is about 5 seconds. More scenes means a longer video, more time and more cost.</li>
+            <li>• Keep each spoken sentence short, about 14 words or fewer, or it gets cut.</li>
+            <li>• If her lips don&apos;t move in a scene, the face was too small. A closer avatar photo fixes it.</li>
+            <li>• Never write &quot;no text&quot; in a prompt: naming text makes the AI draw messy letters. Use <b>Caption</b> for words on screen.</li>
           </ul>
         </section>
 
