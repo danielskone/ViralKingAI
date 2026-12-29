@@ -184,6 +184,15 @@ CLOTHING_WORDS = re.compile(
     re.I)
 
 
+def _no_clothes(person: str) -> str:
+    """A person description cut before any words about what they wear ("..., wearing a green dress")."""
+    if not person:
+        return ""
+    cut = re.split(r",?\s+\b(?:wearing|dressed|in a|in an|with (?:a|an) (?:\w+ )?(?:dress|top|shirt|jacket))\b",
+                   person, maxsplit=1)[0]
+    return cut.rstrip(" ,.") + "."
+
+
 def _is_clothing(product_desc: str) -> bool:
     """True when the product photo shows something worn on the body, so she wears it instead of holding it."""
     return bool(CLOTHING_WORDS.search(product_desc or ""))
@@ -944,10 +953,13 @@ class ScriptWriter:
         """Say exactly what the product in the customer's photo is, so nothing gets invented."""
         return self._chat(
             "You describe product photos for ad scripts. Be literal and specific.",
-            "What exactly is the product in this photo? In 2-3 sentences give: what it is (and how many "
+            "What exactly is the product in this photo? In 2-4 sentences give: what it is (and how many "
             "pieces if it is a set), its colors, prints or patterns, materials, and any text or brand on it. "
-            "Do not guess anything you cannot see.",
-            image=image, max_new_tokens=200, temperature=0.2,
+            "If it is clothing, also give the exact collar or neckline (for example a big fold-over collar, a "
+            "hood, a crew neck), the closure (buttons, a zip, none), pockets, the fabric texture (for example "
+            "curly sherpa, ribbed knit, smooth) and the fit and leg shape. Describe only the clothes, never the "
+            "model wearing them. Do not guess anything you cannot see.",
+            image=image, max_new_tokens=260, temperature=0.2,
         ).strip()
 
     @modal.method()
@@ -960,18 +972,31 @@ class ScriptWriter:
         img = Image.open(io.BytesIO(photo)).convert("RGB")
         ask = lambda q: self._chat("You check try-on photos. Answer with one word: YES or NO.", q,  # noqa: E731
                                    image=img, max_new_tokens=4, temperature=0.01).strip().upper()
-        wears = ask(f"The outfit: {outfit[:400]}\nIs the main person in this photo wearing this outfit on their body "
-                    "(the same kind of top and bottom, in the same color and fabric), and not their own different clothes?")
+        wears = ask(f"The outfit: {outfit[:500]}\nIs the main person in this photo wearing this outfit on their body "
+                    "(the same kind of top and bottom, the same color, the same collar or neckline and closure, and "
+                    "the same fabric texture), and not their own different clothes?")
         print(f"try-on check, outfit: {wears!r}", flush=True)
         if wears.startswith("NO"):
             return "outfit"
-        if person:
+        whole = ask("Is the whole person inside this photo, from the top of the hair down to the shoes, with "
+                    "nothing cut off at the edges?")
+        print(f"try-on check, framing: {whole!r}", flush=True)
+        if whole.startswith("NO"):
+            return "framing"
+        if "hair" in person.lower():
             same = ask(f"The person should look like this: {person[:300]}\nDoes the main person in this photo have "
                        "this hair color, hair length and hair style, and this skin tone?")
             print(f"try-on check, person: {same!r}", flush=True)
             if same.startswith("NO"):
                 return "person"
         return "ok"
+
+    @modal.method()
+    def product(self, photo: bytes) -> str:
+        """The product description, for photo review runs queued before it named collars and closures."""
+        from PIL import Image
+
+        return self._describe(Image.open(io.BytesIO(photo)).convert("RGB"))
 
     @modal.method()
     def person(self, photo: bytes) -> str:
@@ -983,11 +1008,22 @@ class ScriptWriter:
     def _describe_person(self, image, clothes: bool = True) -> str:
         """One sentence on how the avatar looks, so every prompt shows the real person. Without clothes
         when the product is an outfit she will wear (her own clothes must not leak into the prompts)."""
-        what = ("and clothing" if clothes else "but NOT their clothing or accessories")
+        if not clothes:
+            # Daniel, 2026-12-29: "a woman with light skin tone, wearing a long-sleeved dress and white sandals"
+            # (no hair at all) told the photo model to dress her in her own clothes and the check had no hair to
+            # compare. Ask only for hair and skin, and cut off anything about clothes that still comes back.
+            out = self._chat(
+                "You describe people in photos for video prompts. Be literal and specific.",
+                "In one short sentence that starts with 'A woman with' or 'A man with', describe ONLY the main "
+                "person's hair (color, length, and texture such as curly, wavy or straight) and skin tone. Never "
+                "mention clothes, shoes, jewelry, pose or background. Do not guess ethnicity.",
+                image=image, max_new_tokens=60, temperature=0.2,
+            ).strip()
+            return _no_clothes(out)
         return self._chat(
             "You describe people in photos for video prompts. Be literal and specific.",
             "Describe the main person in this photo in one sentence: apparent gender, age group, skin tone, "
-            f"hair color, length and style, {what}. Do not guess ethnicity or anything you cannot see.",
+            "hair color, length and style, and clothing. Do not guess ethnicity or anything you cannot see.",
             image=image, max_new_tokens=120, temperature=0.2,
         ).strip()
 
@@ -1880,7 +1916,11 @@ TRY_ON = (
     "picture, the one she wears, never a second or smaller copy held in her hands, hanging from her arm or floating "
     "beside her. Picture 2 may be a shop screenshot with several small views, a hanger or a flat-lay of the same "
     "outfit: those are all the ONE outfit she now wears. Never paste picture 2, a thumbnail, a hanger, folded "
-    "clothes or any copy of the outfit anywhere into the new photo. "
+    "clothes or any copy of the outfit anywhere into the new photo. Keep the outfit's exact collar or neckline, its "
+    "closure (buttons or zip), its pockets and its fabric texture from picture 2: never change a fold-over collar "
+    "into a plain V-neck or a curly sherpa into a ribbed knit. No bracelets, bangles, necklaces or rings unless "
+    "the person wears them in picture 1. Frame it like a full-length phone photo taken a few steps back: she fills "
+    "about 80% of the photo's height, with space above her hair and below her shoes. "
 )
 
 # Daniel, 2026-12-28: in a clothing video she wore the set AND held a small second copy of it beside her face.
@@ -1990,8 +2030,14 @@ def _photo_request(sb, product_path: str, avatar_path: str | None, instruction: 
     return [_png(_fit(Image.open(io.BytesIO(raw)), w, h))], PHOTO_SKIN + (_wear_only(instruction) if wear else instruction)
 
 
+# Daniel, 2026-12-29: the photo kept picture 1's dark brown studio, so the black set disappeared into it.
+TRY_PLACE = ("SETTING: the photo is taken in the place described just above (a bright bedroom with soft window "
+             "daylight if none is given), with bright, even daylight on the outfit so its color and texture show "
+             "clearly. Never reuse the background of picture 1 or picture 2. ")
 TRY_AGAIN = ("IMPORTANT: the last try left the person in their own clothes. Take their old clothes off completely "
              "and dress them in the outfit from picture 2: {outfit} ")
+TRY_FRAME = ("IMPORTANT: the last try cut off her head or feet. Pull the camera back: the whole person, from the "
+             "top of the hair to the shoes, fits inside the photo with empty space above and below. ")
 TRY_PERSON = ("IMPORTANT: the last try copied the model from picture 2. The new photo must show the person from "
               "picture 1 ({person}): their own face, hair color, hair length, hair style and skin tone. From picture 2 "
               "take ONLY the clothes. ")
@@ -2003,11 +2049,15 @@ def _edit_photo(png, instruction: str, job_id: str, t0: float, w: int, h: int, o
     when the person still wears their own clothes; if every try fails, the scene stops before the costly video."""
     tries = tries if outfit else 1
     edited, last = b"", ""
+    person = _no_clothes(person)
     who = (f"The person in picture 1: {person[:300]} Keep exactly this face, hair and skin tone. " if person else "")
     for n in range(tries):
         fix = (TRY_PERSON.format(person=person[:300] or "the avatar") if last == "person"
+               else TRY_FRAME if last == "framing"
                else TRY_AGAIN.format(outfit=outfit[:300]) if last == "outfit" else "")
-        text = instruction if not outfit else (fix + who + f"The outfit in picture 2: {outfit[:300]} " + instruction)
+        text = instruction if not outfit else (
+            fix + who + f"The outfit in picture 2, copy every detail of it: {outfit[:500]} "
+            + instruction + " " + TRY_PLACE)
         call = ImageEditor().edit.spawn(png, text, job_id, t0, w, h, seed + n)
         try:
             edited = call.get(timeout=1200)
@@ -2028,8 +2078,8 @@ def _edit_photo(png, instruction: str, job_id: str, t0: float, w: int, h: int, o
     if keep_last:
         raise OutfitNotWorn(edited, last)
     raise OutfitNotWorn("The outfit photo didn't come out right after 3 tries (" +
-                        ("it showed the product photo's model, not your avatar" if last == "person" else
-                         "she was still in her own clothes") +
+                        {"person": "it showed the product photo's model, not your avatar",
+                         "framing": "her head or feet were cut off"}.get(last, "the outfit didn't match") +
                         "). Try a product photo that shows only the outfit, or another avatar photo.")
 
 
@@ -2064,22 +2114,28 @@ def review_photo(job_id: str):
                                           first["model_shot"], w, h, wear=True)
         _stage(sb, job_id, "making the outfit photo", t0)
         note = ""
-        person = first.get("person") or ""
-        if not person and first.get("avatar_path"):
+        person = _no_clothes(first.get("person") or "")
+        outfit = first.get("outfit") or first.get("product_name") or "the outfit"
+        if "collar" not in outfit.lower() and "neck" not in outfit.lower():
+            try:
+                outfit = ScriptWriter().product.remote(sb.storage.from_("media").download(first["image_path"])) or outfit
+            except Exception as oe:  # noqa: BLE001
+                print(f"could not describe the outfit again: {oe!r}", flush=True)
+        if "hair" not in person.lower() and first.get("avatar_path"):
             try:
                 person = ScriptWriter().person.remote(sb.storage.from_("media").download(first["avatar_path"]))
             except Exception as pe:  # noqa: BLE001
                 print(f"could not describe the avatar: {pe!r}", flush=True)
         try:
             edited = _edit_photo(png, instruction, job_id, t0, w, h,
-                                 outfit=first.get("outfit") or first.get("product_name") or "the outfit",
-                                 tries=2, seed=int(inp.get("seed") or 0), keep_last=True,
+                                 outfit=outfit, tries=2, seed=int(inp.get("seed") or 0), keep_last=True,
                                  person=person)
         except OutfitNotWorn as e:
             edited = e.args[0]
-            note = ("The check thinks this may not be your avatar (hair or face). Look closely."
-                    if e.args[1:] == ("person",) else
-                    "The check thinks she may still be in her own clothes. Look closely.")
+            note = {"person": "The check thinks this may not be your avatar (hair or face). Look closely.",
+                    "framing": "The check thinks her head or feet may be cut off. Look closely."}.get(
+                        e.args[1] if len(e.args) > 1 else "",
+                        "The check thinks the outfit may not match your product photo. Look closely.")
         path = f"{job['owner_id']}/{job['project_id']}/generated/{job_id}-frame.png"
         sb.storage.from_("media").upload(path, edited, {"content-type": "image/png", "upsert": "true"})
         _finish(sb, job_id, output={"photo": path, "note": note}, gpu_seconds=round(time.time() - t0, 1))
