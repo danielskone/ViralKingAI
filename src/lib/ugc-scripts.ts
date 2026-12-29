@@ -3,7 +3,7 @@
  * so the worker uses it word for word, and is 8 words or fewer, so each scene is 5 seconds.
  * `caption` stays on screen for the whole video (a call to action like "Comment LINK").
  */
-export type UgcScript = { label: string; hint: string; scenes: number; text: string; caption?: { title: string; sub: string }; silent?: boolean; narrator?: boolean; style?: "tv"; aspect?: "9:16" | "16:9" | "1:1"; enhance?: boolean; seconds?: number; group?: string };
+export type UgcScript = { id?: string; hidden?: boolean; label: string; hint: string; scenes: number; text: string; caption?: { title: string; sub: string }; silent?: boolean; narrator?: boolean; style?: "tv"; aspect?: "9:16" | "16:9" | "1:1"; enhance?: boolean; seconds?: number; group?: string };
 
 const SHOT_END = "Bright cozy home, soft window light, handheld phone-style UGC shot.";
 const two = (hook: string, cta: string) =>
@@ -138,4 +138,43 @@ export function captionFrom(title: FormDataEntryValue | null, sub: FormDataEntry
   const t = String(title ?? "").replace(/\s+/g, " ").trim().slice(0, 110);
   const s = String(sub ?? "").replace(/\s+/g, " ").trim().slice(0, 90);
   return t ? { caption_title: t, caption_sub: s || null } : { caption_title: null, caption_sub: null };
+}
+
+
+/** The starting list for "My scripts": the hooks first, then every other script (hidden while
+ * SHOW_OTHER_SCRIPTS is off). Each gets a stable id so the person's changes can find it again. */
+export function defaultScripts(): UgcScript[] {
+  const hooks = UGC_SCRIPTS.filter((s) => s.group);
+  const rest = UGC_SCRIPTS.filter((s) => !s.group).map((s) => ({ ...s, hidden: !SHOW_OTHER_SCRIPTS }));
+  return [...hooks, ...rest].map((s) => ({ ...s, id: s.id ?? s.label }));
+}
+
+const ASPECTS = ["9:16", "16:9", "1:1"] as const;
+/** A saved list from the database, cleaned so a bad value can never break the Create box. */
+export function cleanScripts(raw: unknown): UgcScript[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: UgcScript[] = [];
+  for (const r of raw.slice(0, 300)) {
+    if (!r || typeof r !== "object") continue;
+    const o = r as Record<string, unknown>;
+    const text = typeof o.text === "string" ? o.text.slice(0, 3000) : "";
+    const label = typeof o.label === "string" ? o.label.trim().slice(0, 60) : "";
+    if (!text.trim() || !label) continue;
+    const scenes = Math.min(Math.max(Math.round(Number(o.scenes) || 1), 1), 5);
+    const s: UgcScript = {
+      id: typeof o.id === "string" && o.id ? o.id.slice(0, 80) : label, label, text, scenes,
+      hint: typeof o.hint === "string" ? o.hint.slice(0, 80) : "",
+      hidden: o.hidden === true,
+      group: typeof o.group === "string" && o.group.trim() ? o.group.trim().slice(0, 60) : undefined,
+      silent: o.silent === true || undefined, narrator: o.narrator === true || undefined,
+      style: o.style === "tv" ? "tv" : undefined,
+      aspect: ASPECTS.includes(o.aspect as (typeof ASPECTS)[number]) ? (o.aspect as UgcScript["aspect"]) : undefined,
+      enhance: typeof o.enhance === "boolean" ? o.enhance : undefined,
+      seconds: o.seconds === 8 || o.seconds === 10 ? o.seconds : undefined,
+    };
+    const c = o.caption as { title?: unknown; sub?: unknown } | undefined;
+    if (c && typeof c.title === "string" && c.title.trim()) s.caption = { title: c.title.slice(0, 60), sub: typeof c.sub === "string" ? c.sub.slice(0, 80) : "" };
+    out.push(s);
+  }
+  return out;
 }

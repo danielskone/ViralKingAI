@@ -1,6 +1,7 @@
 import Link from "next/link";
 import AppShell from "@/components/AppShell";
 import Composer from "@/components/Composer";
+import { myScripts } from "@/lib/my-scripts";
 import { createClient, getSessionUser } from "@/lib/supabase/server";
 import { isVideo, needsThumb, withUrls } from "@/lib/library";
 import ThumbBackfill from "@/components/ThumbBackfill";
@@ -36,6 +37,7 @@ export default async function Dashboard() {
     withUrls(supabase, motionRows ?? []),
   ]);
   const coverBy = new Map(coverList.map((c) => [c.pid, c]));
+  const scripts = await myScripts(supabase, user!.id);
 
   return (
     <AppShell>
@@ -58,6 +60,7 @@ export default async function Dashboard() {
               products={lib.filter((i) => i.kind === "product")}
               avatars={lib.filter((i) => i.kind === "avatar")}
               motions={motions}
+              scripts={scripts}
               projects={(projects ?? []).slice(0, 12).map((p) => {
                 const c = coverBy.get(p.id); // a still image only: a clip with no thumbnail would be a whole video
                 return { id: p.id, title: p.title, thumb: c && (c.thumb_path || !isVideo(c.kind, c.mime_type)) ? c.thumb : undefined };
