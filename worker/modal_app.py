@@ -1330,7 +1330,9 @@ class ScriptWriter:
                           "whole outfit (every piece of it) in place of their own clothes. Never hold it, lift it, "
                           "fold it or show it in the hands, even if the idea says to hold the product: instead "
                           "they show it on the body (a small turn, smoothing the fabric, pointing at a detail). "
-                          "Never mention the person's own old clothes. Use the same camera framing in every "
+                          "Never mention the person's own old clothes, and never name or invent any other clothes "
+                          "(no tank top, sweats, jeans or dress): call them only \"the outfit\" or describe them "
+                          "exactly as in THE PRODUCT above. Use the same camera framing in every "
                           "scene (a medium-wide shot that shows the outfit), never a close-up.")
         person_line = (f"THE PERSON (from the customer's avatar photo): {person_desc} Every prompt and first_frame "
                        "must describe exactly this person (same skin tone, hair and look). The example's person, "
@@ -2116,9 +2118,33 @@ WEAR_SHOT = (" She is wearing the outfit and her hands are empty: there is only 
              "body, head to shoes, stays in the frame the whole time and the camera never moves in closer.")
 
 
+# Daniel, 2026-12-29: the writer wrote "a young woman with curly blonde hair in a tank top and sweats" into
+# first_frame and the scene prompt, so the photo model was told two outfits and drew the tank top. For clothing,
+# every clothes phrase the writer adds is replaced by "wearing the outfit" at render time; the product
+# description is the only source of what she wears (it is added to the photo and video prompts separately).
+_GARMENT = (r"(?:sweater|sweatshirt|sweats|sweatpants|hoodie|cardigan|jumper|pullover|t-?shirt|tee|shirt|blouse|"
+            r"top|tank|cami|camisole|dress|gown|skirt|pants|trousers|joggers|leggings|jeans|denim|shorts|jacket|"
+            r"coat|blazer|vest|set|two-piece|tracksuit|romper|jumpsuit|bodysuit|loungewear|pajamas?|pyjamas?|"
+            r"outfit|clothes|clothing|robe|bra|lingerie|swimsuit|bikini|overalls|sweatsuit|activewear|athleisure)s?")
+_NOT_CLOTHES = r"(?!(?:bedroom|room|kitchen|closet|bathroom|home|house|apartment|front|daylight|light|sunlight|mirror|twenties|thirties|forties|20s|30s|the outfit)\b)"
+_OWN_CLOTHES = re.compile(
+    r"\b(?P<verb>in|wearing|wears|dressed in|clad in|sporting|has on)\s+" + _NOT_CLOTHES +
+    r"(?:" + _NOT_CLOTHES + r"[\w'-]+\s+){0,8}?" + _GARMENT + r"\b(?:\s+" + _GARMENT + r"\b)*"
+    r"(?:\s*(?:,|and|&|with|plus)\s+(?:" + _NOT_CLOTHES + r"[\w'-]+\s+){0,8}?" + _GARMENT + r"\b(?:\s+" + _GARMENT +
+    r"\b)*)*", re.I)
+
+
+def _wear_outfit(text: str) -> str:
+    """For clothing: any clothes the writer named become 'wearing the outfit' (the product is the only source)."""
+    out = _OWN_CLOTHES.sub(lambda m: ("wears" if m.group("verb").lower() == "wears" else "wearing") + " the outfit",
+                           text or "")
+    out = re.sub(r"\b((?:wearing|wears) the outfit)(?:\s*,?\s*(?:and\s+)?(?:wearing|wears) the outfit)+", r"\1", out,
+                 flags=re.I)
+    return out
+
 def _wear_only(instruction: str) -> str:
     """A clothing photo instruction with every 'holding the product' part removed (she only wears it)."""
-    t = re.sub(r"\b(holding|holds)\b", "wearing", instruction or "", count=1, flags=re.I)
+    t = re.sub(r"\b(holding|holds)\b", "wearing", _wear_outfit(instruction), count=1, flags=re.I)
     parts = re.split(r"(?<=[,.;])\s+", t)
     kept = []
     for x in parts:
@@ -2375,7 +2401,7 @@ def make_scene(job_id: str):
     inp, project_id = job["input"], job["project_id"]
     if inp.get("wear"):
         # Clothing: never ask the video model to hold the outfit up (that drew a second, tiny copy).
-        wp = _no_holding(inp.get("prompt") or "").rstrip()
+        wp = _wear_outfit(_no_holding(inp.get("prompt") or "")).rstrip()
         inp = {**inp, "prompt": wp + ("" if wp.endswith((".", "!", "?", "'", '"')) else ".") + WEAR_SHOT}
     t0 = time.time()
     _stage(sb, job_id, "started", t0)
