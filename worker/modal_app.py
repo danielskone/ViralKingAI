@@ -950,6 +950,22 @@ class ScriptWriter:
             image=image, max_new_tokens=200, temperature=0.2,
         ).strip()
 
+    @modal.method()
+    def worn(self, photo: bytes, outfit: str) -> bool:
+        """Is the person in this try-on photo really wearing the outfit? Daniel, 2026-12-29: the photo kept
+        her own green dress, so the video model pulled it off to reach the black set. Unsure counts as yes."""
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(photo)).convert("RGB")
+        ans = self._chat(
+            "You check try-on photos. Answer with one word: YES or NO.",
+            f"The outfit: {outfit[:400]}\nIs the main person in this photo wearing this outfit on their body "
+            "(the same kind of top and bottom, in the same color and fabric), and not their own different clothes?",
+            image=img, max_new_tokens=4, temperature=0.01,
+        ).strip().upper()
+        print(f"try-on check: {ans!r}", flush=True)
+        return not ans.startswith("NO")
+
     def _describe_person(self, image, clothes: bool = True) -> str:
         """One sentence on how the avatar looks, so every prompt shows the real person. Without clothes
         when the product is an outfit she will wear (her own clothes must not leak into the prompts)."""
@@ -1237,6 +1253,24 @@ class ScriptWriter:
                      "caption and first_frame must describe exactly this product with these colors and details. "
                      "Never call it anything else and never invent a different product."
                      if product_desc else "")
+        if _is_clothing(product_desc) and ugc:
+            # Daniel, 2026-12-29: the UGC recipe's "holds the product up beside their face" hook made her hold
+            # the outfit (and, with the wrong start photo, pull her old clothes off). Clothing gets a try-on recipe.
+            recipe = (
+                "Follow this shot order for clothing: scene 1 = HOOK, a medium-wide shot of the creator already "
+                "WEARING the whole outfit, she flips her hair or does a small turn and smiles at the camera; "
+                "middle scenes = DETAIL, she smooths the fabric or points at one detail of the outfit she wears; "
+                "last scene = PAYOFF, a slow turn to show the outfit from the side and a smile. She is dressed in "
+                "the outfit from the first frame to the last, never dressing, undressing or holding clothes. "
+            )
+            if subject in ("product_model", "product_avatar"):
+                photo_rule = (
+                    "Scene 1 also needs \"first_frame\": an instruction for a photo of the person WEARING the "
+                    "whole outfit in place of their own clothes, full body from head to shoes, hands empty and "
+                    "relaxed, a casual iPhone photo at home in soft window daylight. Scene 1's \"prompt\" then "
+                    "describes that same person, outfit and setting and the motion that follows. EVERY scene starts "
+                    "from that same photo, so every prompt describes the same person, outfit and room."
+                )
         if _is_clothing(product_desc):
             desc_line += (" THIS PRODUCT IS CLOTHING: in every scene and in first_frame the person is WEARING the "
                           "whole outfit (every piece of it) in place of their own clothes. Never hold it, lift it, "
@@ -1452,6 +1486,8 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                         "style": style,
                         "holds_product": bool(product) and not _is_clothing(product_desc),
                         "wear": _is_clothing(product_desc),
+                        # What the outfit looks like, for the try-on photo check.
+                        "outfit": product_desc if _is_clothing(product_desc) else "",
                         # Seconds per silent scene, from presets like "8-second hoodie try-on" (else 5 s).
                         "seconds": inp.get("seconds") if inp.get("seconds") in CLIP_SECONDS else None,
                         # The last scene ends on the customer's real product photo with the call to action.
@@ -1844,7 +1880,7 @@ _HOLD_WHERE = re.compile(
 # prompt asked for it too. For clothing, every "holds the product/outfit up" becomes showing off what she wears.
 _HOLD_VERB = re.compile(
     r"\b(?:holds?|holding|held|lifts?|lifting|raises?|raising|carr(?:y|ies|ying)|shows?|showing)\s+(?:up\s+)?"
-    r"(?:the|this|that|her|his|their|a|an)\s+(?:[\w-]+\s+){0,4}?"
+    r"(?:the|this|that|her|his|their|a|an)\s+(?:[\w-]+,?\s+){0,4}?"
     r"(?:product|outfit|set|clothes|clothing|jacket|hoodie|sweater|sweatshirt|top|pants|trousers|joggers|dress|"
     r"garment|piece|look|cardigan|coat)s?\b"
     r"(?:\s+up)?(?:\s+(?:close\s+)?(?:beside|next to|in front of|against|up to|toward|towards|to)\s+(?:her|his|their|the)\s+"
@@ -1869,7 +1905,8 @@ def _no_holding(text: str) -> str:
 
 # Added to every clothing scene's video prompt.
 WEAR_SHOT = (" She is wearing the outfit and her hands are empty: there is only one copy of the outfit, the one on "
-             "her body, never a second or smaller copy, a hanger or folded clothes anywhere in the shot. Her whole "
+             "her body, never a second or smaller copy, a hanger or folded clothes anywhere in the shot. She stays "
+             "dressed in this same outfit from the first frame to the last. Her whole "
              "body, head to shoes, stays in the frame the whole time and the camera never moves in closer.")
 
 
@@ -1931,6 +1968,42 @@ def _photo_request(sb, product_path: str, avatar_path: str | None, instruction: 
     return [_png(_fit(Image.open(io.BytesIO(raw)), w, h))], PHOTO_SKIN + (_wear_only(instruction) if wear else instruction)
 
 
+TRY_AGAIN = ("IMPORTANT: the last try left the person in their own clothes. Take their old clothes off completely "
+             "and dress them in the outfit from picture 2: {outfit} ")
+
+
+def _edit_photo(png, instruction: str, job_id: str, t0: float, w: int, h: int, outfit: str = "") -> bytes:
+    """The model photo. For clothing (outfit given) it is checked and remade up to twice with another seed
+    when the person still wears their own clothes; if every try fails, the scene stops before the costly video."""
+    tries = 3 if outfit else 1
+    for n in range(tries):
+        text = instruction if not outfit else (
+            (TRY_AGAIN.format(outfit=outfit[:300]) if n else f"The outfit in picture 2: {outfit[:300]} ") + instruction)
+        call = ImageEditor().edit.spawn(png, text, job_id, t0, w, h, n)
+        try:
+            edited = call.get(timeout=1200)
+        except BaseException:
+            # Stop the photo GPU too, or it keeps billing after we give up.
+            call.cancel()
+            raise
+        if not outfit:
+            return edited
+        try:
+            ok = ScriptWriter().worn.remote(edited, outfit)
+        except Exception as ce:  # noqa: BLE001
+            print(f"try-on check failed, keeping the photo: {ce!r}", flush=True)
+            return edited
+        if ok:
+            return edited
+        print(f"try {n + 1}: the outfit is not on the person, making the photo again", flush=True)
+    raise OutfitNotWorn("The outfit photo kept the avatar's own clothes after 3 tries. Try an avatar photo in "
+                        "simple, fitted clothes, or a product photo that shows only the outfit.")
+
+
+class OutfitNotWorn(Exception):
+    pass
+
+
 @app.function(image=gpu_image, secrets=secrets, timeout=1800)
 def start_scenes(rows: list[dict]):
     """Makes one shared product-in-hand photo, points every scene at it, then queues the scenes.
@@ -1941,16 +2014,19 @@ def start_scenes(rows: list[dict]):
         w, h = SIZES.get(first.get("aspect_ratio", "9:16"), SIZES["9:16"])
         png, instruction = _photo_request(sb, first["image_path"], first.get("avatar_path"),
                                           first["model_shot"], w, h, wear=bool(first.get("wear")))
-        call = ImageEditor().edit.spawn(png, instruction, "", 0.0, w, h)
-        try:
-            edited = call.get(timeout=1200)
-        except BaseException:
-            call.cancel()
-            raise
+        edited = _edit_photo(png, instruction, "", 0.0, w, h,
+                             outfit=(first.get("outfit") or first.get("product_name") or "the outfit") if first.get("wear") else "")
         frame_path = f"{rows[0]['owner_id']}/{rows[0]['project_id']}/generated/{first['script_job_id']}-frame.png"
         sb.storage.from_("media").upload(frame_path, edited, {"content-type": "image/png", "upsert": "true"})
         for row in rows:
             row["input"].update(image_path=frame_path, model_shot=None, avatar_path=None)
+    except OutfitNotWorn as e:
+        # Every scene would show her old clothes: stop here instead of paying for the videos.
+        for row in rows:
+            row.update(status="failed", error=str(e))
+            sb.table("generation_jobs").upsert(row, on_conflict="idempotency_key", ignore_duplicates=True).execute()
+        _settle_project(sb, rows[0]["project_id"])
+        return
     except Exception as e:  # noqa: BLE001
         print(f"shared model photo failed, scenes make their own: {e!r}", flush=True)
     _queue_scenes(sb, rows)
@@ -1986,16 +2062,14 @@ def make_scene(job_id: str):
                 _stage(sb, job_id, "making the model photo", t0)
                 try:
                     # Bounded so the animation and voice still fit in this job's time.
-                    call = ImageEditor().edit.spawn(photo_png, instruction, job_id, t0, w, h)
-                    try:
-                        edited = call.get(timeout=1200)
-                    except BaseException:
-                        # Stop the photo GPU too, or it keeps billing after we give up.
-                        call.cancel()
-                        raise
+                    edited = _edit_photo(photo_png, instruction, job_id, t0, w, h,
+                                         outfit=(inp.get("outfit") or inp.get("product_name") or "the outfit")
+                                         if inp.get("wear") else "")
                     image = Image.open(io.BytesIO(edited)).convert("RGB").resize((w, h), Image.LANCZOS)
                     frame_path = f"{job['owner_id']}/{project_id}/generated/{job_id}-frame.png"
                     sb.storage.from_("media").upload(frame_path, edited, {"content-type": "image/png", "upsert": "true"})
+                except OutfitNotWorn:
+                    raise
                 except Exception as ee:  # noqa: BLE001
                     # Fall back to the avatar's own photo (or the product photo) rather than failing.
                     print(f"model photo failed, using the original photo: {ee!r}", flush=True)
