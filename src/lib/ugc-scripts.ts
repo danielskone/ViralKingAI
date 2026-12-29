@@ -22,6 +22,9 @@ const HOOK_SHOT = "Vertical phone video on a tripod. The woman from the avatar p
   "soft natural window daylight. She flips her hair, smiles, does a small turn to show the outfit, then looks straight at the camera and says ";
 const HOOK_END = " Hands empty, whole body in frame, real human skin with visible pores, no airbrushing, no plastic skin.";
 export const HOOKS_GROUP = "Stop-the-scroll hooks";
+// Daniel, 2026-12-29: "move the hooks to the top ... and delete the other scripts for now". They are hidden,
+// not deleted: set this to true to show them again under the hooks.
+export const SHOW_OTHER_SCRIPTS = false;
 const hook = (n: number, group: string, line: string): UgcScript =>
   ({ label: `Hook ${n}`, hint: "1 scene · talking outfit try-on", scenes: 1, enhance: false, aspect: "9:16", group,
      text: `${HOOK_SHOT}"${line}"${HOOK_END}` });
