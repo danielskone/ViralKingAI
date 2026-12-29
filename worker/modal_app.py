@@ -1719,7 +1719,12 @@ class ImageEditor:
         if person.mean() < 0.05:
             return img
         mask = Image.fromarray((person * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(2))
-        return Image.composite(img, Image.new("RGB", img.size, (225, 225, 225)), mask)
+        out = Image.composite(img, Image.new("RGB", img.size, (225, 225, 225)), mask)
+        # Crop to her, so her face is as large as possible in picture 1 (a small face drifted in the tests).
+        ys, xs = np.where(person)
+        pad = int(0.05 * max(xs.max() - xs.min(), ys.max() - ys.min()))
+        return out.crop((max(0, xs.min() - pad), max(0, ys.min() - pad), min(img.width, xs.max() + pad),
+                         min(img.height, ys.max() + pad)))
 
     def _widen(self, img, setting: str, w: int, h: int, seed: int, report):
         """Make the try-on a full-length photo in a real room: when her head touches the top or her shoes are
