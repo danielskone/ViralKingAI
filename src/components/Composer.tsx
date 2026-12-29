@@ -6,7 +6,7 @@ import { createAndGenerate, createMotion, enhancePrompt } from "@/app/actions";
 import { uploadToLibrary } from "@/components/LibraryUpload";
 import ProductLink from "@/components/ProductLink";
 import { CTA_OPTIONS, DEFAULT_CTA } from "@/lib/cta";
-import { HOOKS_GROUP, UGC_SCRIPTS, type UgcScript } from "@/lib/ugc-scripts";
+import { HOOKS_GROUP, SHOW_OTHER_SCRIPTS, UGC_SCRIPTS, type UgcScript } from "@/lib/ugc-scripts";
 import { MOTION_CATS, MOTION_PRESETS, presetUrl } from "@/lib/motion-presets";
 import Link from "next/link";
 import { Arrow, Box, Check, ChevronDown, Film, Layers, Mic, Play, Plus, Ratio, Sparkle, User } from "@/components/icons";
@@ -530,7 +530,6 @@ function ScriptMenu({ onPick }: { onPick: (s: UgcScript) => void }) {
       document.removeEventListener("keydown", esc);
     };
   }, []);
-  const [hooksOpen, setHooksOpen] = useState(false);
   const item = (it: UgcScript) => (
     <button type="button" role="option" aria-selected={false} key={it.label}
       onClick={() => { onPick(it); setOpen(false); }}
@@ -546,18 +545,20 @@ function ScriptMenu({ onPick }: { onPick: (s: UgcScript) => void }) {
       </button>
       {open && (
         <div role="listbox" className="absolute left-0 top-full z-40 mt-2 max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-gold/30 bg-panel p-1.5 shadow-2xl shadow-black/60">
-          <p className="eyebrow px-3 pb-1 pt-2">Ready-made UGC scripts</p>
-          {UGC_SCRIPTS.filter((it) => !it.group).map(item)}
-          <button type="button" aria-expanded={hooksOpen} onClick={() => setHooksOpen(!hooksOpen)}
-            className="mt-1 flex w-full items-center justify-between rounded-xl border border-gold/30 px-3 py-2 text-left text-sm font-medium text-gold-light transition hover:bg-card">
-            {HOOKS_GROUP} <span className="text-xs font-normal">{UGC_SCRIPTS.filter((it) => it.group).length} lines <ChevronDown className={"inline h-4 w-4 transition " + (hooksOpen ? "rotate-180" : "")} /></span>
-          </button>
-          {hooksOpen && UGC_SCRIPTS.filter((it) => it.group).map((it, i, arr) => (
+          {/* Hooks first; the other scripts are hidden for now (SHOW_OTHER_SCRIPTS brings them back). */}
+          <p className="eyebrow px-3 pb-1 pt-2">{HOOKS_GROUP}</p>
+          {UGC_SCRIPTS.filter((it) => it.group).map((it, i, arr) => (
             <div key={it.label}>
-              {(i === 0 || arr[i - 1].group !== it.group) && <p className="eyebrow px-3 pb-1 pt-3">{it.group}</p>}
+              {(i === 0 || arr[i - 1].group !== it.group) && <p className="px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-gold-light">{it.group}</p>}
               {item(it)}
             </div>
           ))}
+          {SHOW_OTHER_SCRIPTS && (
+            <>
+              <p className="eyebrow px-3 pb-1 pt-4">More UGC scripts</p>
+              {UGC_SCRIPTS.filter((it) => !it.group).map(item)}
+            </>
+          )}
         </div>
       )}
     </div>

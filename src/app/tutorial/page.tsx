@@ -42,8 +42,7 @@ const PARTS: Part[] = [
     intro: "Scripts fill in the idea, scenes, voice and format for you.",
     steps: [
       <>On <b>Create</b>, tap <b>UGC scripts</b>, under the big box.</>,
-      <>Pick one, like <b>Quick result + sale</b>, <b>TV commercial</b>, <b>Narrator commercial</b>, <b>8-second hoodie try-on</b> or <b>TikTok winter clothing video</b>.</>,
-      <>For talking outfit videos, open <b>Stop-the-scroll hooks</b> at the bottom of the menu and pick one of the 30 lines.</>,
+      <>Pick one of the 30 <b>Stop-the-scroll hooks</b>. They are in 4 groups: Scroll stoppers, Confidence and compliments, Create buying urgency, and TikTok Shop conversion CTAs.</>,
       <>Change any words you like, then tap the gold arrow.</>,
     ],
     links: [{ href: "/dashboard", label: "Open Create" }],
@@ -53,7 +52,7 @@ const PARTS: Part[] = [
     intro: "For clothes, you see and approve a photo of her wearing your outfit first, so you never pay for a video with the wrong outfit.",
     steps: [
       <>On <b>Create</b>, pick the outfit as the <b>Product</b> and the woman who will wear it as the <b>Avatar</b>.</>,
-      <>Pick a script from <b>UGC scripts</b> (a try-on or a Stop-the-scroll hook), then tap the gold arrow.</>,
+      <>Pick a script from <b>UGC scripts</b> (a Stop-the-scroll hook), then tap the gold arrow.</>,
       <>The project page shows <b>Making the outfit photo for you to check…</b>. This takes about 2 to 4 minutes and costs about 10¢. No video is made yet.</>,
       <>Look at the <b>Check the outfit photo</b> box. Is she wearing your exact outfit, with nothing in her hands and no second copy of it anywhere?</>,
       <>If yes, tap <b>Use this photo, make the video</b>. If not, tap <b>Try another photo</b> (about 10¢ more) and check the new one.</>,
