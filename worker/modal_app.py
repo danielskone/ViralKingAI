@@ -30,7 +30,9 @@ VIDEO_ID = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
 # (no side-by-side board), which keeps the face and the product more exact.
 EDIT_ID = os.environ.get("EDIT_MODEL", "Qwen/Qwen-Image-Edit-2511")
 # 4-step distilled LoRA for the edit model: ~10x fewer model passes than 20 steps with CFG.
-EDIT_LORA = os.environ.get("EDIT_LORA", "lightx2v/Qwen-Image-Edit-2511-Lightning")
+# Off by default since 2026-12-28: the 4-step Lightning LoRA made skin smooth and plastic. The full 20-step
+# model costs ~30-50 s more GPU per video (one photo per video). EDIT_LORA=lightx2v/Qwen-Image-Edit-2511-Lightning reverts.
+EDIT_LORA = os.environ.get("EDIT_LORA", "")
 EDIT_STEPS = 20  # 20 is plenty for a product-in-hand photo
 MODELS_DIR = "/models"
 
@@ -171,7 +173,7 @@ VOICE_STYLE = {  # Kokoro voice id -> how LTX should make the voice sound
 def _silent_prompt(prompt: str, product: bool = False) -> str:
     """Scene prompt for a clip with no speech (silent or narrator scenes), rendered by the fast LTX model."""
     clean = _keep_framing(re.sub(r"[\"“][^\"”]*[\"”]", "", prompt).strip())
-    return (f"{clean.rstrip(' .')}{SHARP}.{PRODUCT_STEADY if product else ''}{SAME_LOOK} Nobody talks: mouths stay relaxed or softly smiling, no speaking, "
+    return (f"{clean.rstrip(' .')}{SHARP}.{PRODUCT_STEADY if product else ''}{SAME_LOOK}{HUMAN_MOTION} Nobody talks: mouths stay relaxed or softly smiling, no speaking, "
             "no lip movement. The audio is only quiet, soft room tone, with no voices and no music.")
 
 
@@ -196,6 +198,15 @@ SAME_LOOK = (" The camera keeps the same framing as the starting picture the who
 # No "no text/captions" sentence here on purpose: naming text in an LTX prompt makes it draw garbled captions
 # (2026-11-20 test, and Daniel's 2026-12-28 grey-set video showed "Tap the ink beiw..."). Text stays in NEGATIVE.
 
+
+# Daniel, 2026-12-28: "make it move like a human". His favourite clip (the 8 s hoodie try-on) moved at real-life
+# speed with relaxed, continuous motion. Added to every LTX clip so all videos move that way.
+HUMAN_MOTION = (" Anyone in the shot moves like a real person filmed on a phone: relaxed and unhurried, at real-life speed, with "
+                "natural weight shifts, breathing and small idle movements between actions, every move flowing "
+                "smoothly into the next. No sudden jerks, no robotic, stiff, sped-up or slow-motion movement, "
+                "no warping or morphing of the body or clothes. Real human skin with visible pores, natural texture "
+                "and a little natural shine, lit by soft window light with gentle shadows; never smooth, waxy, "
+                "airbrushed or plastic-looking skin.")
 
 # "no text on screen" in a prompt still makes LTX draw text, so such phrases are cut before the video model.
 _NO_TEXT = re.compile(
@@ -233,7 +244,7 @@ def _voice_prompt(prompt: str, line: str, voice: str, product: bool = False) -> 
     keep = [x for x in re.split(r"(?<=[.!?])\s+", clean.strip()) if not re.search(r"\b(says?|saying|said)\b", x)]
     prompt = _keep_framing(" ".join(keep) or prompt)
     return (
-        f"{prompt.rstrip(' .')}{SHARP}.{PRODUCT_STEADY if product else ''}{SAME_LOOK} {pron} speaks directly to the camera the whole time in {style} {who}'s "
+        f"{prompt.rstrip(' .')}{SHARP}.{PRODUCT_STEADY if product else ''}{SAME_LOOK}{HUMAN_MOTION} {pron} speaks directly to the camera the whole time in {style} {who}'s "
         f"voice, casual and excited like talking to a friend, saying: \"{line}\" {pron} says every word clearly "
         f"at an easy pace, finishes the whole sentence, then smiles at the camera. {poss.capitalize()} lips, jaw "
         f"and face move naturally in sync with every word. The audio is only {poss} clear, close phone-microphone "
@@ -420,6 +431,9 @@ def _make_full_video(sb, project: dict, jobs: list[dict]):
         }).execute()
 
 
+JOIN_FADE = 0.4  # seconds of cross-dissolve between scenes in a finished video
+
+
 def _join_clips(clips: list[bytes], w: int, h: int) -> bytes:
     """Play the clips back to back as one mp4. Clips without sound get silence so the
     voice stays in sync across the cuts."""
@@ -440,15 +454,40 @@ def _join_clips(clips: list[bytes], w: int, h: int) -> bytes:
                 cmd += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-shortest"]
             cmd += ["-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0",
                     "-vf", f"fps={FPS},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,"
-                           f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,unsharp=5:5:0.6:5:5:0.0,setsar=1,format=yuv420p",
+                           f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,unsharp=5:5:0.4:5:5:0.0,noise=c0s=3:c0f=t,setsar=1,format=yuv420p",
                     "-af", "aresample=44100,aformat=channel_layouts=stereo,loudnorm=I=-16:TP=-1.5:LRA=11",
                     "-c:v", "libx264", "-preset", "medium" if w * h <= 1920 * 1080 else "veryfast", "-crf", "17",
                     "-c:a", "aac", "-b:a", "160k", out]
             subprocess.run(cmd, check=True, capture_output=True)
             parts.append(out)
+        final = f"{d}/full.mp4"
+        if len(parts) > 1:
+            # Daniel, 2026-12-28: "smooth cuts transitions". Every scene starts from the same photo, so a
+            # hard cut jumps back to the starting pose; a short cross-dissolve (picture and sound) hides it.
+            try:
+                durs = [float(subprocess.run(
+                    ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p],
+                    capture_output=True, text=True).stdout.strip()) for p in parts]
+                graph, v, a, length = [], "[0:v]", "[0:a]", durs[0]
+                for k in range(1, len(parts)):
+                    td = min(JOIN_FADE, durs[k - 1] / 3, durs[k] / 3)
+                    graph.append(f"{v}settb=AVTB[xa{k}];[{k}:v]settb=AVTB[xb{k}];"
+                                 f"[xa{k}][xb{k}]xfade=transition=fade:duration={td:.3f}:offset={length - td:.3f}[v{k}]")
+                    graph.append(f"{a}[{k}:a]acrossfade=d={td:.3f}[a{k}]")
+                    length += durs[k] - td
+                    v, a = f"[v{k}]", f"[a{k}]"
+                cmd = ["ffmpeg", "-y"]
+                for p in parts:
+                    cmd += ["-i", p]
+                cmd += ["-filter_complex", ";".join(graph), "-map", v, "-map", a,
+                        "-c:v", "libx264", "-preset", "medium" if w * h <= 1920 * 1080 else "veryfast", "-crf", "17",
+                        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", final]
+                subprocess.run(cmd, check=True, capture_output=True)
+                return open(final, "rb").read()
+            except Exception as je:  # noqa: BLE001
+                print(f"cross-dissolve join failed, using plain cuts: {je!r}", flush=True)
         listing = f"{d}/list.txt"
         open(listing, "w").write("".join(f"file '{p}'\n" for p in parts))
-        final = f"{d}/full.mp4"
         subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy",
                         "-movflags", "+faststart", final], check=True, capture_output=True)
         return open(final, "rb").read()
@@ -974,7 +1013,7 @@ class ScriptWriter:
             system = (
                 "You write shot prompts for the Wan 2.2 AI video model in the style of a premium, realistic "
                 "lifestyle product video (the kind on a top Amazon listing): real, relatable people at home "
-                "living a normal day, never posing for an ad. Each prompt is one continuous 5-second shot. "
+                "living a normal day, never posing for an ad. Each prompt is one continuous 5-second shot. Give the person one or two simple, natural moves per 5 seconds at real-life speed, flowing into each other, never a long list of quick actions. "
                 "Style rules for EVERY shot: a bright, modern, tidy home in calm neutral tones (white walls, "
                 "warm wood, grey or beige sofa, a green plant); soft natural window daylight; a locked-off tripod "
                 "or a very slow push-in, eye level, 35-50mm lens; small natural human motion only (breathing, "
@@ -1010,7 +1049,7 @@ class ScriptWriter:
             system = (
                 "You write shot prompts for the Wan 2.2 AI video model in the style of real TikTok UGC "
                 "(user-generated content): a creator filming themselves on their phone at home. Each prompt "
-                "is one continuous 5-second shot. Style rules for EVERY shot: vertical iPhone video; the "
+                "is one continuous 5-second shot. Give the person one or two simple, natural moves per 5 seconds at real-life speed, flowing into each other, never a long list of quick actions. Style rules for EVERY shot: vertical iPhone video; the "
                 "phone sits on a tripod or is held at arm's length, so the camera is static or only slightly "
                 "handheld (never dolly, orbit, crane or tracking moves); a real, tidy, lived-in home that fits "
                 "the product (bathroom vanity for skincare and beauty, walk-in closet or bedroom with a mirror "
@@ -1445,6 +1484,9 @@ class ImageEditor:
 
         report("model photo: loading the photo model")
         self.pipe = QwenImageEditPlusPipeline.from_pretrained(EDIT_ID, torch_dtype=torch.bfloat16).to("cuda")
+        if not EDIT_LORA:
+            print(f"photo model: {EDIT_ID} ({EDIT_STEPS} steps, no fast LoRA)", flush=True)
+            return
         try:
             from huggingface_hub import list_repo_files
 
@@ -1805,9 +1847,17 @@ def _wear_only(instruction: str) -> str:
 
 
 
+# Daniel, 2026-12-28: "make sure her skin is not plastic looking". His reference is real phone footage: warm
+# window light from one side with soft shadows, visible pores and a little natural shine.
+PHOTO_SKIN = (" Real, unretouched human skin: visible pores, fine peach fuzz, natural uneven tone, faint freckles and "
+              "tiny imperfections, a little natural shine on the nose and cheeks; no airbrushing, no beauty filter, "
+              "no smooth, waxy or plastic skin, no doll or CGI look. Warm natural window light from one side with soft "
+              "shadows that shape the face and body, not flat, even studio light. Looks like a real iPhone photo. ")
+
+
 def _two_image_instruction(instruction: str, wear: bool = False) -> str:
     if wear:
-        return TRY_ON + instruction
+        return TRY_ON + PHOTO_SKIN + instruction
     return (
         "Make one photorealistic photo of the person from the first image holding or wearing the exact product "
         "from the second image (if it is worn on the body, like a neck massager, it sits where it is really "
@@ -1820,7 +1870,7 @@ def _two_image_instruction(instruction: str, wear: bool = False) -> str:
         "head and face stay fully inside the picture with space above the hair, framed from the waist up (full body, head to shoes, for clothing), "
         "facing the camera: never crop the head or face. The person's face appears only once, on "
         "the person: never put a face, photo or person on the product. No split screen, no collage. "
-        + instruction
+        + PHOTO_SKIN + instruction
     )
 
 
@@ -1835,7 +1885,7 @@ def _photo_request(sb, product_path: str, avatar_path: str | None, instruction: 
         face = Image.open(io.BytesIO(sb.storage.from_("media").download(avatar_path))).convert("RGB")
         product = Image.open(io.BytesIO(raw)).convert("RGB")
         return [_png(face), _png(product)], _two_image_instruction(_wear_only(instruction) if wear else instruction, wear)
-    return [_png(_fit(Image.open(io.BytesIO(raw)), w, h))], _wear_only(instruction) if wear else instruction
+    return [_png(_fit(Image.open(io.BytesIO(raw)), w, h))], PHOTO_SKIN + (_wear_only(instruction) if wear else instruction)
 
 
 @app.function(image=gpu_image, secrets=secrets, timeout=1800)
