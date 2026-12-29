@@ -594,11 +594,14 @@ export default function Composer({ products, avatars, userId, projects = [], mot
   };
   const [quality, setQuality] = useState("720p");
   const [thinking, setThinking] = useState("standard");
+  // Seconds per silent scene, set only by presets that need a longer single shot (e.g. 8 s).
+  const [seconds, setSeconds] = useState<number | null>(null);
   const pickScript = (s: UgcScript) => {
     setIdea(s.text);
     setBeforeEnhance(null);
     setEnhance(s.enhance ?? true);
     setScenes(s.scenes);
+    setSeconds(s.seconds ?? null);
     setCaption(s.caption ?? null);
     setNarrator(!!s.narrator);
     setStyle(s.style ?? "");
@@ -636,12 +639,13 @@ export default function Composer({ products, avatars, userId, projects = [], mot
       <input type="hidden" name="enhance" value={enhance ? "on" : "off"} />
       <input type="hidden" name="resolution" value={quality} />
       <input type="hidden" name="thinking" value={thinking} />
+      {seconds && <input type="hidden" name="seconds" value={seconds} />}
       <input type="hidden" name="caption_title" value={caption?.title ?? ""} />
       <input type="hidden" name="caption_sub" value={caption?.sub ?? ""} />
       <textarea
         name="idea"
         value={idea}
-        onChange={(e) => { setIdea(e.target.value); if (!e.target.value.trim()) { setBeforeEnhance(null); setEnhance(true); } }}
+        onChange={(e) => { setIdea(e.target.value); if (!e.target.value.trim()) { setBeforeEnhance(null); setEnhance(true); setSeconds(null); } }}
         rows={3}
         maxLength={3000}
         placeholder={'Describe your ad, press "Write it for me", or leave it empty and the AI picks the idea.'}

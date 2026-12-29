@@ -137,6 +137,7 @@ talk_image = (
 )
 LIPSYNC_STEPS = int(os.environ.get("LIPSYNC_STEPS", "12"))  # was 20; mouths still look right
 TALK_SECONDS = NUM_FRAMES / FPS  # one spoken line per ~5 s clip
+CLIP_SECONDS = (8, 10)  # longer silent scenes a preset can ask for (LTX, like Studio's 8 and 10 s clips)
 
 # Voice + video in one pass: LTX-2.3 (Lightricks, open weights, not gated) makes the picture AND the
 # speech together, so mouths, voice and expressions match like real UGC. 8-step distilled checkpoint.
@@ -1405,6 +1406,8 @@ JSON shape: {{"hook": str, "cta": str, "scenes": [{{"prompt": str, "caption": st
                         "style": style,
                         "holds_product": bool(product) and not _is_clothing(product_desc),
                         "wear": _is_clothing(product_desc),
+                        # Seconds per silent scene, from presets like "8-second hoodie try-on" (else 5 s).
+                        "seconds": inp.get("seconds") if inp.get("seconds") in CLIP_SECONDS else None,
                         # The last scene ends on the customer's real product photo with the call to action.
                         # UGC style ends on the creator holding the product, not a still photo card.
                         "end_card": (product if (product and not model_shot and i == len(script["scenes"]) - 1)
@@ -1941,7 +1944,9 @@ def make_scene(job_id: str):
             # (about $1.10 a scene). Its own audio is dropped; narrator scenes get the voice-over below.
             _stage(sb, job_id, "animating", t0)
             try:
-                call = VoiceVideo().render.spawn(_silent_prompt(inp["prompt"], holds), w, h, png)
+                secs = inp.get("seconds") if inp.get("seconds") in CLIP_SECONDS else None
+                call = VoiceVideo().render.spawn(_silent_prompt(inp["prompt"], holds), w, h, png,
+                                                 **({"num_frames": secs * FPS + 1} if secs else {}))
                 try:
                     data = _strip_audio(call.get(timeout=max(120, min(1500, VIDEO_TIMEOUT - (time.time() - t0) - 1500))))
                 except BaseException:
