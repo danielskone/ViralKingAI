@@ -32,6 +32,7 @@ export default function JobsPanel({ projectId, initial }: { projectId: string; i
     if (!active) return;
     const supabase = createClient();
     const t = setInterval(async () => {
+      if (document.hidden) return; // skip checks while the tab is in the background
       const { data } = await supabase
         .from("generation_jobs")
         .select("id, job_type, status, input, error, created_at")

@@ -8,6 +8,7 @@ import { studioAnimate, studioPhotos } from "@/app/actions";
 import { CTAS, HOOKS, LENGTHS, MOTION_BASE, MOVES, SCENES, clipCost, photoPrompt } from "@/lib/studio";
 import { Check, Film, Sparkle, Upload } from "@/components/icons";
 import DownloadDialog from "@/components/DownloadDialog";
+import { createClient } from "@/lib/supabase/client";
 
 type Item = { id: string; file_name: string | null; url?: string; thumb?: string };
 export type StudioJob = {
@@ -16,6 +17,10 @@ export type StudioJob = {
 };
 
 const busy = (j?: StudioJob) => !!j && (j.status === "queued" || j.status === "running");
+
+/** What the page shows about the jobs: status, stage and photo count. A change means reload. */
+const fingerprint = (jobs: Pick<StudioJob, "id" | "status" | "output">[], photoCount: number) =>
+  jobs.map((j) => `${j.id}:${j.status}:${j.output?.stage ?? ""}`).join(",") + `|${photoCount}`;
 
 function Steps({ at }: { at: 1 | 2 | 3 }) {
   const steps = ["Photo", "Video", "Download"];
@@ -109,11 +114,29 @@ export default function Studio({ products, avatars, project, jobs, photos, video
   const photoJob = jobs.find((j) => j.job_type === "photo");
   const clipJob = jobs.find((j) => j.job_type === "clip");
   const working = busy(photoJob) || busy(clipJob);
+  // While the GPU works, check the job straight from the database (no server render) and
+  // only reload the page when something visible changed. A full refresh every few seconds
+  // ran this page on the server hundreds of times per video, which used up the free hosting.
+  const projectId = project?.id;
+  const shownKey = fingerprint(jobs, photos.length);
   useEffect(() => {
-    if (!working) return;
-    const t = setInterval(() => router.refresh(), 4000);
+    if (!working || !projectId) return;
+    const supabase = createClient();
+    let last = shownKey;
+    const t = setInterval(async () => {
+      if (document.hidden) return; // nobody is looking; check again when the tab is back
+      const [{ data: j }, { count }] = await Promise.all([
+        supabase.from("generation_jobs").select("id, job_type, status, output")
+          .eq("project_id", projectId).in("job_type", ["photo", "clip"]).order("created_at", { ascending: false }),
+        supabase.from("assets").select("id", { count: "exact", head: true })
+          .eq("project_id", projectId).eq("kind", "image"),
+      ]);
+      if (!j) return;
+      const now = fingerprint(j as StudioJob[], count ?? 0);
+      if (now !== last) { last = now; router.refresh(); }
+    }, 5000);
     return () => clearInterval(t);
-  }, [working, router]);
+  }, [working, projectId, shownKey, router]);
 
   // Step 1 choices
   // A face close-up works best for try-ons: there are no old clothes for the photo model to keep.

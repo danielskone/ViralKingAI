@@ -143,6 +143,7 @@ async function submitStudioJob(job: { project_id: string; owner_id: string; job_
       headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
       body: JSON.stringify({ studio: job }),
       cache: "no-store",
+      signal: AbortSignal.timeout(30_000), // the worker only queues the job; never hold the server longer
     });
     if (res.status === 429) return "Modal paused the GPU worker (spend limit reached). Raise the limit at modal.com/settings/usage, then try again.";
     return res.ok ? null : `GPU worker refused the job (${res.status}).`;
@@ -161,6 +162,7 @@ async function submitToWorker(jobId: string): Promise<string | null> {
       headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
       body: JSON.stringify({ job_id: jobId }),
       cache: "no-store",
+      signal: AbortSignal.timeout(30_000), // the worker only queues the job; never hold the server longer
     });
     if (res.status === 429) return "Modal paused the GPU worker (spend limit reached). Raise the limit at modal.com/settings/usage, then press Generate again.";
     return res.ok ? null : `GPU worker refused the job (${res.status}).`;
