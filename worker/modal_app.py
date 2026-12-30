@@ -3216,10 +3216,14 @@ def _muse_prompt(inp: dict, has_product: bool) -> str:
     if has_product:
         parts.append(
             ("@Image2 is the real product she is wearing. Match its cut, fit, fabric, color and details exactly: "
-             "keep the same loose or wide shape, and add no pockets, logos, seams or details that are not in @Image2."
+             "keep the same loose or wide shape, and add no pockets, logos, seams or details that are not in @Image2. "
+             "She keeps facing the camera the whole time and never turns around or shows her back."
              if wear else
              "@Image2 is the real product she holds. Keep it exactly like @Image2, front facing the camera, held "
              "whole in her hands the whole time."))
+    fit = (inp.get("fit") or "").strip()
+    if fit:
+        parts.append(f"The outfit fits like this: {fit}.")
     parts.append((inp.get("prompt") or "").strip())
     speech = (inp.get("speech") or "").strip().replace('"', "'")
     if speech:

@@ -162,11 +162,18 @@ export default function Studio({ products, avatars, project, jobs, photos, video
   const [engine, setEngine] = useState<Engine>("viralking");
   const [speech, setSpeech] = useState("");
   const muse = engine === "muse";
+  const [fit, setFit] = useState("");
+  // Muse invents the back of an outfit it never saw (jeans pockets in Daniel's first test), so on Muse
+  // she stays facing the camera: no turning move.
+  const moves = muse ? MOVES.filter((m) => m.id !== "turn") : MOVES;
+  const words = speech.trim() ? speech.trim().split(/\s+/).length : 0;
+  const wordsNeeded = Math.round(seconds * 2.8); // about 28 words filled 10 s in Daniel's second Muse test
   const overLimit = muse && museSpent + museCost(seconds) > MUSE_LIMIT + 1e-9;
   const movePreset = MOVES.find((m) => m.id === move)!;
   const choice = picked || photos[0]?.id || "";
   const at: 1 | 2 | 3 = video?.url && !busy(clipJob) ? 3 : project ? 2 : 1;
-  const motionPrompt = useMemo(() => movePreset.prompt + MOTION_BASE, [movePreset]);
+  const shownMove = muse && move === "turn" ? MOVES.find((m) => m.id === "pose")! : movePreset;
+  const motionPrompt = useMemo(() => shownMove.prompt + MOTION_BASE, [shownMove]);
 
   return (
     <div className="relative">
@@ -287,12 +294,21 @@ export default function Studio({ products, avatars, project, jobs, photos, video
                     <span className="mb-2 block text-sm font-semibold">What does she say? <span className="font-normal text-muted">(optional, leave empty for no talking)</span></span>
                     <textarea name="speech" value={speech} onChange={(e) => setSpeech(e.target.value)} maxLength={300} rows={2} className="input w-full"
                       placeholder="Okay, this set is so soft. I love the off-shoulder top, the pants are super comfy, and it goes with everything." />
-                    <span className="mt-1 block text-xs text-muted">About {Math.round(seconds * 2.5)} words fit in {seconds} seconds.</span>
+                    <span className={"mt-1 block text-xs " + (words && words < wordsNeeded - 5 ? "text-gold-light" : "text-muted")}>
+                      {words}/{wordsNeeded} words. Aim for about {wordsNeeded} so she talks the whole {seconds} seconds.
+                    </span>
+                  </label>
+                )}
+                {muse && (
+                  <label className="block">
+                    <span className="mb-2 block text-sm font-semibold">How does it fit? <span className="font-normal text-muted">(optional, helps Muse get the shape right)</span></span>
+                    <input name="fit" value={fit} onChange={(e) => setFit(e.target.value)} maxLength={200} className="input w-full"
+                      placeholder="e.g. baggy wide-leg pants gathered at the ankles, loose off-shoulder top" />
                   </label>
                 )}
                 <div>
                   <p className="mb-2 text-sm font-semibold">How does she move?</p>
-                  <Chips items={MOVES} value={move} onChange={setMove} />
+                  <Chips items={moves} value={muse && move === "turn" ? "pose" : move} onChange={setMove} />
                 </div>
                 <div className="grid gap-6 sm:grid-cols-2">
                   <div>

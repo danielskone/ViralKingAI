@@ -626,7 +626,8 @@ export async function studioAnimate(formData: FormData) {
     project_id: projectId, owner_id: user.id, job_type: "clip",
     input: { image_path: photo.storage_path, image_id: photo.id, prompt, seconds, ...renderOptionsFrom(formData),
              ...(formData.get("engine") === "muse"
-               ? { engine: "muse", speech: String(formData.get("speech") ?? "").replace(/\s+/g, " ").trim().slice(0, 300) || null }
+               ? { engine: "muse", speech: String(formData.get("speech") ?? "").replace(/\s+/g, " ").trim().slice(0, 300) || null,
+                   fit: String(formData.get("fit") ?? "").replace(/\s+/g, " ").trim().slice(0, 200) || null }
                : {}),
              ...captionFrom(formData.get("caption_title"), formData.get("caption_sub")) },
   });
