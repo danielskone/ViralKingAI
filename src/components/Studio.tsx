@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { useRouter } from "next/navigation";
 import { studioAnimate, studioPhotos } from "@/app/actions";
-import { CTAS, HOOKS, LENGTHS, MOTION_BASE, MOVES, SCENES, clipCost, photoPrompt } from "@/lib/studio";
+import { CTAS, ENGINES, HOOKS, LENGTHS, MOTION_BASE, MOVES, MUSE_LIMIT, SCENES, clipCost, museCost, photoPrompt, type Engine } from "@/lib/studio";
 import { Check, Film, Sparkle, Upload } from "@/components/icons";
 import DownloadDialog from "@/components/DownloadDialog";
 import { createClient } from "@/lib/supabase/client";
@@ -106,9 +106,10 @@ function Working({ label, stage }: { label: string; stage?: string }) {
   );
 }
 
-export default function Studio({ products, avatars, project, jobs, photos, video, error }: {
+export default function Studio({ products, avatars, project, jobs, photos, video, error, museSpent = 0 }: {
   products: Item[]; avatars: Item[]; project: { id: string; title: string } | null; jobs: StudioJob[];
   photos: { id: string; url?: string; thumb?: string }[]; video: { url?: string; storage_path?: string } | null; error?: string;
+  museSpent?: number;
 }) {
   const router = useRouter();
   const photoJob = jobs.find((j) => j.job_type === "photo");
@@ -158,10 +159,21 @@ export default function Studio({ products, avatars, project, jobs, photos, video
   const [hook, setHook] = useState(HOOKS[0]);
   const [cta, setCta] = useState(CTAS[0]);
   const [quality, setQuality] = useState("1080p");
+  const [engine, setEngine] = useState<Engine>("viralking");
+  const [speech, setSpeech] = useState("");
+  const muse = engine === "muse";
+  const [fit, setFit] = useState("");
+  // Muse invents the back of an outfit it never saw (jeans pockets in Daniel's first test), so on Muse
+  // she stays facing the camera: no turning move.
+  const moves = muse ? MOVES.filter((m) => m.id !== "turn") : MOVES;
+  const words = speech.trim() ? speech.trim().split(/\s+/).length : 0;
+  const wordsNeeded = Math.round(seconds * 2.8); // about 28 words filled 10 s in Daniel's second Muse test
+  const overLimit = muse && museSpent + museCost(seconds) > MUSE_LIMIT + 1e-9;
   const movePreset = MOVES.find((m) => m.id === move)!;
   const choice = picked || photos[0]?.id || "";
   const at: 1 | 2 | 3 = video?.url && !busy(clipJob) ? 3 : project ? 2 : 1;
-  const motionPrompt = useMemo(() => movePreset.prompt + MOTION_BASE, [movePreset]);
+  const shownMove = muse && move === "turn" ? MOVES.find((m) => m.id === "pose")! : movePreset;
+  const motionPrompt = useMemo(() => shownMove.prompt + MOTION_BASE, [shownMove]);
 
   return (
     <div className="relative">
@@ -258,9 +270,45 @@ export default function Studio({ products, avatars, project, jobs, photos, video
                 <input type="hidden" name="prompt" value={motionPrompt} />
                 <input type="hidden" name="seconds" value={seconds} />
                 <input type="hidden" name="resolution" value={quality} />
+                <input type="hidden" name="engine" value={engine} />
+                <div>
+                  <p className="mb-2 text-sm font-semibold">Video maker</p>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {ENGINES.map((e) => (
+                      <button key={e.id} type="button" onClick={() => setEngine(e.id)}
+                        className={"rounded-2xl border-2 px-4 py-3 text-left transition " +
+                          (engine === e.id ? "border-gold gold-ring" : "border-border hover:border-gold/50")}>
+                        <span className="block font-semibold">{e.label}</span>
+                        <span className="block text-xs text-muted">{e.note}</span>
+                      </button>
+                    ))}
+                  </div>
+                  {muse && (
+                    <p className="mt-2 text-xs text-muted">
+                      This month: ${museSpent.toFixed(2)} of your ${MUSE_LIMIT} Muse limit used. Muse also gets your product photo, so the outfit keeps its real shape.
+                    </p>
+                  )}
+                </div>
+                {muse && (
+                  <label className="block">
+                    <span className="mb-2 block text-sm font-semibold">What does she say? <span className="font-normal text-muted">(optional, leave empty for no talking)</span></span>
+                    <textarea name="speech" value={speech} onChange={(e) => setSpeech(e.target.value)} maxLength={300} rows={2} className="input w-full"
+                      placeholder="Okay, this set is so soft. I love the off-shoulder top, the pants are super comfy, and it goes with everything." />
+                    <span className={"mt-1 block text-xs " + (words && words < wordsNeeded - 5 ? "text-gold-light" : "text-muted")}>
+                      {words}/{wordsNeeded} words. Aim for about {wordsNeeded} so she talks the whole {seconds} seconds.
+                    </span>
+                  </label>
+                )}
+                {muse && (
+                  <label className="block">
+                    <span className="mb-2 block text-sm font-semibold">How does it fit? <span className="font-normal text-muted">(optional, helps Muse get the shape right)</span></span>
+                    <input name="fit" value={fit} onChange={(e) => setFit(e.target.value)} maxLength={200} className="input w-full"
+                      placeholder="e.g. baggy wide-leg pants gathered at the ankles, loose off-shoulder top" />
+                  </label>
+                )}
                 <div>
                   <p className="mb-2 text-sm font-semibold">How does she move?</p>
-                  <Chips items={MOVES} value={move} onChange={setMove} />
+                  <Chips items={moves} value={muse && move === "turn" ? "pose" : move} onChange={setMove} />
                 </div>
                 <div className="grid gap-6 sm:grid-cols-2">
                   <div>
@@ -299,7 +347,9 @@ export default function Studio({ products, avatars, project, jobs, photos, video
                     {CTAS.map((c) => <button key={c} type="button" onClick={() => setCta(c)} className={"chip shrink-0" + (cta === c ? " chip-on" : "")}>{c.length > 34 ? c.slice(0, 34) + "…" : c}</button>)}
                   </div>
                 </div>
-                <Go><Film className="h-4 w-4" /> {video?.url ? "Make another video" : "Bring it to life"} · ≈ ${clipCost(seconds).toFixed(2)}</Go>
+                {overLimit
+                  ? <p className="rounded-xl border border-danger/40 bg-danger/10 px-4 py-3 text-sm text-danger">This {seconds}s Muse clip (${museCost(seconds).toFixed(2)}) would go over your ${MUSE_LIMIT} monthly Muse limit. Pick a shorter length or the ViralKing maker.</p>
+                  : <Go><Film className="h-4 w-4" /> {video?.url ? "Make another video" : "Bring it to life"} · {muse ? `$${museCost(seconds).toFixed(2)} to Meta` : `≈ $${clipCost(seconds).toFixed(2)}`}</Go>}
               </form>
             )}
 

@@ -58,5 +58,16 @@ export const LENGTHS = [5, 8, 10] as const;
 export const PHOTO_COST = 0.03;
 export const clipCost = (seconds: number) => (seconds <= 5 ? 0.15 : seconds <= 8 ? 0.22 : 0.3);
 
+/** Meta's Muse Video 2: 8¢ per second of video, paid to Meta (dev.meta.ai pricing, 2026-12-30).
+ *  The worker stops at MUSE_MONTHLY_LIMIT (a Modal secret, $10 unless changed); this copy is only for the label. */
+export const MUSE_PRICE = 0.08;
+export const MUSE_LIMIT = 10;
+export const museCost = (seconds: number) => Math.round(seconds * MUSE_PRICE * 100) / 100;
+export const ENGINES = [
+  { id: "viralking", label: "ViralKing", note: "Silent clip · from your free Modal credit" },
+  { id: "muse", label: "Muse 2 by Meta", note: "She can talk · 8¢ a second, paid to Meta" },
+] as const;
+export type Engine = (typeof ENGINES)[number]["id"];
+
 export const photoPrompt = (scene: Preset, extra: string, wear = true) =>
   PHOTO_BASE + (wear ? WEAR : HOLD) + scene.prompt + (extra.trim() ? " " + extra.trim() : "");

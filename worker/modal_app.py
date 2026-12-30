@@ -10,7 +10,8 @@ renders a clip, uploads it to the private `media` bucket and records an asset ro
 
 Deploy:  modal deploy worker/modal_app.py
 Secrets: modal secret create viralking-secrets SUPABASE_URL=... \
-           SUPABASE_SERVICE_ROLE_KEY=... WORKER_SHARED_SECRET=...
+           SUPABASE_SERVICE_ROLE_KEY=... WORKER_SHARED_SECRET=... \
+           META_API_KEY=... (optional, Muse 2 clips) MUSE_MONTHLY_LIMIT=10 (optional, dollars)
 """
 
 from __future__ import annotations
@@ -3186,6 +3187,124 @@ def make_photos(job_id: str):
         sb.table("projects").update({"status": "failed"}).eq("id", project_id).execute()
 
 
+# --------------------------------------------------------------------------- Muse Video 2 (Meta)
+# A second video maker for Studio clips: Meta's hosted Muse Video 2 model (https://dev.meta.ai/docs/muse-video).
+# It costs MUSE_PRICE per second of video (paid to Meta), so a monthly spending limit is checked before every
+# clip. The API key lives only in the Modal secret (META_API_KEY), never in the web app or the repo.
+MUSE_URL = "https://api.meta.ai/v1"
+MUSE_MODEL = "muse-video-2.0"
+MUSE_PRICE = 0.08  # dollars per second of 720p output (dev.meta.ai pricing page, 2026-12-30)
+MUSE_LIMIT = float(os.environ.get("MUSE_MONTHLY_LIMIT", "10"))  # dollars per calendar month (UTC)
+
+
+def _muse_spent(sb, owner_id: str) -> float:
+    """Dollars of Muse video sent to Meta this month: every clip job marked muse_charged (kept even if it
+    later failed, because Meta may bill a blocked or failed video)."""
+    import datetime
+
+    start = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-01T00:00:00+00:00")
+    rows = (sb.table("generation_jobs").select("input").eq("owner_id", owner_id).eq("job_type", "clip")
+            .gte("created_at", start).execute().data or [])
+    return round(sum(float((r.get("input") or {}).get("muse_charged") or 0) for r in rows), 2)
+
+
+def _muse_prompt(inp: dict, has_product: bool) -> str:
+    wear = inp.get("wear") is not False
+    parts = ["@Image1 is the first frame of the video. Keep this exact person (same face, hair, skin tone and body), "
+             "the same outfit, the same room and the same framing for the whole clip. Vertical phone video, "
+             "candid and believable, like a real TikTok try-on."]
+    if has_product:
+        parts.append(
+            ("@Image2 is the real product she is wearing. Match its cut, fit, fabric, color and details exactly: "
+             "keep the same loose or wide shape, and add no pockets, logos, seams or details that are not in @Image2. "
+             "She keeps facing the camera the whole time and never turns around or shows her back."
+             if wear else
+             "@Image2 is the real product she holds. Keep it exactly like @Image2, front facing the camera, held "
+             "whole in her hands the whole time."))
+    fit = (inp.get("fit") or "").strip()
+    if fit:
+        parts.append(f"The outfit fits like this: {fit}.")
+    parts.append((inp.get("prompt") or "").strip())
+    speech = (inp.get("speech") or "").strip().replace('"', "'")
+    if speech:
+        parts.append(f'She talks to the camera the whole time in a bright, natural, friendly young American voice, '
+                     f'lips matching every word, and says: "{speech}"')
+    else:
+        parts.append("She does not speak. Natural room sound only, no music.")
+    return " ".join(p for p in parts if p)[:4000]
+
+
+def _muse_clip(sb, job: dict, png: bytes, seconds: int, t0: float) -> bytes:
+    """Make one Studio clip with Muse Video 2 from the picked photo (plus the product photo, so the outfit
+    keeps its real shape). Returns the mp4 with Muse's own sound."""
+    import base64
+
+    import httpx
+
+    key = os.environ.get("META_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("Muse 2 isn't connected yet: add META_API_KEY to the Modal secret viralking-secrets.")
+    inp, owner_id, cost = job.get("input") or {}, job["owner_id"], round(seconds * MUSE_PRICE, 2)
+    spent = _muse_spent(sb, owner_id)
+    if spent + cost > MUSE_LIMIT + 1e-9:
+        raise RuntimeError(f"Muse 2 monthly spending limit reached (${spent:.2f} of ${MUSE_LIMIT:.2f} used, this clip "
+                           f"is ${cost:.2f}). Raise MUSE_MONTHLY_LIMIT in the Modal secret to go on.")
+    images = [{"image_url": "data:image/png;base64," + base64.b64encode(png).decode()}]
+    product_path = None
+    photo_job = (sb.table("generation_jobs").select("input").eq("project_id", job["project_id"]).eq("job_type", "photo")
+                 .order("created_at", desc=True).limit(1).execute().data or [])
+    if photo_job:
+        product_path = (photo_job[0].get("input") or {}).get("product_path")
+        inp = {**inp, "wear": (photo_job[0].get("input") or {}).get("wear", True)}
+    if product_path:
+        raw = sb.storage.from_("media").download(product_path)
+        mime = "image/jpeg" if raw[:3] == b"\xff\xd8\xff" else "image/webp" if raw[8:12] == b"WEBP" else "image/png"
+        images.append({"image_url": f"data:{mime};base64," + base64.b64encode(raw).decode()})
+    body = {"model": MUSE_MODEL, "prompt": _muse_prompt(inp, bool(product_path)), "reference_images": images,
+            "duration": seconds, "ratio": "9:16", "resolution": "720p", "safety_identifier": owner_id[:64]}
+    headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
+    with httpx.Client(timeout=120) as http:
+        for attempt in range(4):  # 429 = Meta's rate limit (20 a minute): wait and try again
+            r = http.post(f"{MUSE_URL}/videos", json=body, headers=headers)
+            if r.status_code != 429:
+                break
+            time.sleep(15 * (attempt + 1))
+        if r.status_code >= 400:
+            try:
+                err = r.json().get("error") or {}
+            except Exception:  # noqa: BLE001
+                err = {}
+            if err.get("code") == "content_policy_violation":
+                raise RuntimeError("Muse refused one of the photos (content rules). Try another photo.")
+            raise RuntimeError(f"Muse refused the clip ({r.status_code}): {err.get('message') or r.text[:300]}")
+        video = r.json()
+        # Sent to Meta, so count it toward the limit from now on, whatever happens next.
+        sb.table("generation_jobs").update({"input": {**(job.get("input") or {}), "muse_charged": cost,
+                                                      "muse_video_id": video.get("id")}}).eq("id", job["id"]).execute()
+        _stage(sb, job["id"], "Muse 2 is filming", t0)
+        deadline = time.time() + 20 * 60
+        while video.get("status") in ("queued", "in_progress"):
+            if time.time() > deadline:
+                raise RuntimeError("Muse took longer than 20 minutes. Try again in a few minutes.")
+            time.sleep(15)
+            g = http.get(f"{MUSE_URL}/videos/{video['id']}", headers=headers)
+            if g.status_code == 429:
+                continue
+            g.raise_for_status()
+            video = g.json()
+        if video.get("status") != "completed":
+            err = video.get("error") or {}
+            if err.get("code") == "service_overloaded":
+                raise RuntimeError("Muse is busy right now. Wait a few minutes, then try again.")
+            reasons = ", ".join(err.get("block_reasons") or [])
+            raise RuntimeError(f"Muse could not make the clip: {err.get('message') or video.get('status')}"
+                               + (f" ({reasons})" if reasons else ""))
+        _stage(sb, job["id"], "saving the Muse clip", t0)
+        mp4 = http.get(f"{MUSE_URL}/videos/{video['id']}/content", headers=headers, follow_redirects=True, timeout=300)
+        mp4.raise_for_status()
+        return mp4.content
+
+
 @app.function(image=gpu_image, secrets=secrets, timeout=VIDEO_TIMEOUT)
 def make_clip(job_id: str):
     """Studio step 2, job input {image_path, prompt, seconds, resolution, caption_title, caption_sub}.
@@ -3201,9 +3320,12 @@ def make_clip(job_id: str):
         w, h = SIZES["9:16"]
         seconds = int(inp.get("seconds") or 5)
         seconds = seconds if seconds in STUDIO_SECONDS else 5
-        clip = VoiceVideo().render.remote(_silent_prompt(inp.get("prompt") or ""), w, h, png,
-                                          num_frames=seconds * FPS + 1)
-        data = _strip_audio(clip)
+        if inp.get("engine") == "muse":  # Meta's Muse Video 2 (paid per second, keeps its own voice and sound)
+            data = _muse_clip(sb, job, png, seconds, t0)
+        else:
+            clip = VoiceVideo().render.remote(_silent_prompt(inp.get("prompt") or ""), w, h, png,
+                                              num_frames=seconds * FPS + 1)
+            data = _strip_audio(clip)
         _stage(sb, job_id, "adding the text", t0)
         fw, fh = FULL_SIZES["9:16"]
         k = UPSCALE.get(inp.get("resolution") or "", 1.0)
