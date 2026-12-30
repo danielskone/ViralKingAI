@@ -132,10 +132,19 @@ function voiceFrom(formData: FormData): string | null {
   return VOICES.includes(v) ? v : null;
 }
 
+/** What the web app shows the AI worker: the signed-in person's own Supabase login token. The worker checks
+ * it with Supabase and only lets a person start jobs on their own projects and files, so no shared password
+ * has to be copied into Cloudflare and Modal. */
+async function workerToken(): Promise<string | null> {
+  const supabase = await createClient();
+  const { data: { session } } = await supabase.auth.getSession();
+  return session?.access_token ?? null;
+}
+
 /** UGC Studio jobs are written by the worker (after the checks here), like Motion control. */
 async function submitStudioJob(job: { project_id: string; owner_id: string; job_type: "photo" | "clip"; input: Record<string, unknown> }): Promise<string | null> {
   const url = process.env.WORKER_SUBMIT_URL;
-  const secret = process.env.WORKER_SHARED_SECRET;
+  const secret = await workerToken();
   if (!url || !secret) return "The GPU worker isn't connected yet (WORKER_SUBMIT_URL is not set).";
   try {
     const res = await fetch(url, {
@@ -154,7 +163,7 @@ async function submitStudioJob(job: { project_id: string; owner_id: string; job_
 
 async function submitToWorker(jobId: string): Promise<string | null> {
   const url = process.env.WORKER_SUBMIT_URL;
-  const secret = process.env.WORKER_SHARED_SECRET;
+  const secret = await workerToken();
   if (!url || !secret) return "The GPU worker isn't connected yet (WORKER_SUBMIT_URL is not set).";
   try {
     const res = await fetch(url, {
@@ -180,7 +189,7 @@ export async function reviewPhoto(formData: FormData) {
   const { data: job } = await supabase.from("generation_jobs").select("id, project_id, job_type, status").eq("id", jobId).maybeSingle();
   if (!job || job.job_type !== "photo" || job.status !== "succeeded") return;
   const url = process.env.WORKER_SUBMIT_URL;
-  const secret = process.env.WORKER_SHARED_SECRET;
+  const secret = await workerToken();
   let failure: string | null = null;
   if (!url || !secret) failure = "The GPU worker isn't connected yet (WORKER_SUBMIT_URL is not set).";
   else {
@@ -295,7 +304,7 @@ export async function createMotion(formData: FormData) {
     .single();
   if (error) throw new Error(error.message);
   const submit = process.env.WORKER_SUBMIT_URL;
-  const secret = process.env.WORKER_SHARED_SECRET;
+  const secret = await workerToken();
   const url = process.env.WORKER_MOTION_URL ?? submit?.replace("-submit.", "-motion.");
   let failure: string | null = null;
   if (!url || !secret) failure = "The AI worker isn't connected yet.";
@@ -479,7 +488,7 @@ export async function enhancePrompt(idea: string, scenes: number, talk: boolean,
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { error: "Please sign in again." };
   const submit = process.env.WORKER_SUBMIT_URL;
-  const secret = process.env.WORKER_SHARED_SECRET;
+  const secret = await workerToken();
   const url = process.env.WORKER_ENHANCE_URL ?? submit?.replace("-submit.", "-enhance.");
   if (!url || !secret) return { error: "The AI worker isn't connected yet." };
   try {
@@ -557,7 +566,7 @@ export async function exportEdit(projectId: string, items: EditItem[]): Promise<
       .map((id) => [id, paramsFor(id, i.audioParams?.[id] ?? null)]).filter(([, v]) => v)),
   }));
   const submit = process.env.WORKER_SUBMIT_URL;
-  const secret = process.env.WORKER_SHARED_SECRET;
+  const secret = await workerToken();
   const url = process.env.WORKER_EDIT_URL ?? submit?.replace("-submit.", "-edit.");
   if (!url || !secret) return { error: "The AI worker isn't connected yet." };
   try {
@@ -658,7 +667,7 @@ export async function studioStartDownload(path: string, res: string): Promise<{ 
   const { data: { user } } = await supabase.auth.getUser();
   if (!user || !path.startsWith(`${user.id}/`) || path.includes("..") || !path.endsWith(".mp4")) return { error: "Video not found." };
   const url = process.env.WORKER_SUBMIT_URL;
-  const secret = process.env.WORKER_SHARED_SECRET;
+  const secret = await workerToken();
   if (!url || !secret) return { error: "The worker isn't connected yet." };
   try {
     const r = await fetch(url, {
