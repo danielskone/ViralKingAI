@@ -10,7 +10,7 @@ renders a clip, uploads it to the private `media` bucket and records an asset ro
 
 Deploy:  modal deploy worker/modal_app.py
 Secrets: modal secret create viralking-secrets SUPABASE_URL=... \
-           SUPABASE_SERVICE_ROLE_KEY=... WORKER_SHARED_SECRET=... \
+           SUPABASE_SERVICE_ROLE_KEY=... (WORKER_SHARED_SECRET no longer needed) \
            META_API_KEY=... (optional, Muse 2 clips) MUSE_MONTHLY_LIMIT=10 (optional, dollars)
 """
 
@@ -2337,11 +2337,13 @@ def review_photo(job_id: str):
         raise
 
 
-def _review_action(action: str, job_id: str):
+def _review_action(action: str, job_id: str, uid: str | None = None):
     """The customer's answer on the outfit photo: 'approve' makes the videos from it, 'redo' makes another."""
     sb = _sb()
     job = sb.table("generation_jobs").select("*").eq("id", job_id).maybe_single().execute()
     job = job.data if job else None
+    if job and uid is not None and job["owner_id"] != uid:
+        job = None
     if not job or job["job_type"] != "photo" or not (job["input"] or {}).get("review") or job["status"] != "succeeded":
         raise HTTPException(status_code=409, detail="photo not ready")
     if (job["output"] or {}).get("answer"):
@@ -3488,15 +3490,10 @@ def render_edit(job_id: str):
 async def edit(request: Request):
     """The editor's Export button: {"project_id", "owner_id", "items": [{path, in, out, volume, effect,
     zoom, text, speed, color, flip, pan, fades, audioFx, transition}]}. The web app has already checked the signed-in user owns the project.
-    Auth: Bearer WORKER_SHARED_SECRET."""
-    import hmac
-
-    auth = request.headers.get("authorization", "")
-    expected = f"Bearer {os.environ['WORKER_SHARED_SECRET']}"
-    if not hmac.compare_digest(auth.encode(), expected.encode()):
-        raise HTTPException(status_code=401, detail="unauthorized")
+    Auth: the signed-in person's Supabase token (see _caller)."""
+    uid = _caller(request)
     body = await request.json()
-    project_id, owner_id = str(body.get("project_id", "")), str(body.get("owner_id", ""))
+    project_id, owner_id = str(body.get("project_id", "")), _owner(body.get("owner_id"), uid)
     items = body.get("items") or []
     if not (0 < len(items) <= 60):
         raise HTTPException(status_code=400, detail="add 1-60 clips to the timeline")
@@ -3535,15 +3532,10 @@ async def edit(request: Request):
 async def motion(request: Request):
     """The Create box's Motion control: {"project_id", "owner_id", "motion_path", "photo_path", "prompt",
     "quality": fast|hd, "match": video|image, "audio"}. The web app has checked the user owns the project
-    and both files. Auth: Bearer WORKER_SHARED_SECRET."""
-    import hmac
-
-    auth = request.headers.get("authorization", "")
-    expected = f"Bearer {os.environ['WORKER_SHARED_SECRET']}"
-    if not hmac.compare_digest(auth.encode(), expected.encode()):
-        raise HTTPException(status_code=401, detail="unauthorized")
+    and both files. Auth: the signed-in person's Supabase token (see _caller)."""
+    uid = _caller(request)
     body = await request.json()
-    project_id, owner_id = str(body.get("project_id", "")), str(body.get("owner_id", ""))
+    project_id, owner_id = str(body.get("project_id", "")), _owner(body.get("owner_id"), uid)
     paths = [str(body.get("motion_path", "")), str(body.get("photo_path", ""))]
     ok_motion = paths[0].startswith("preset:") and paths[0].split(":", 1)[1] in MOTION_PRESETS
     if not ok_motion and (not paths[0].startswith(f"{owner_id}/") or ".." in paths[0]):  # only the owner's own files
@@ -3570,13 +3562,8 @@ async def motion(request: Request):
 @modal.fastapi_endpoint(method="POST")
 async def enhance(request: Request):
     """The Create box's Enhance prompt button: {"idea", "scenes", "talk", "style"} -> {"text"}.
-    Auth: Bearer WORKER_SHARED_SECRET."""
-    import hmac
-
-    auth = request.headers.get("authorization", "")
-    expected = f"Bearer {os.environ['WORKER_SHARED_SECRET']}"
-    if not hmac.compare_digest(auth.encode(), expected.encode()):
-        raise HTTPException(status_code=401, detail="unauthorized")
+    Auth: the signed-in person's Supabase token (see _caller)."""
+    uid = _caller(request)
     body = await request.json()
     idea = str(body.get("idea", "")).strip()[:3000]
     if not idea:
@@ -3585,6 +3572,35 @@ async def enhance(request: Request):
     text = await ScriptWriter().enhance.remote.aio(idea, scenes, bool(body.get("talk", True)),
                                                     "tv" if body.get("style") == "tv" else "")
     return {"text": text or idea}
+
+def _caller(request) -> str | None:
+    """Who is calling an endpoint. The web app sends the signed-in person's Supabase login token, which is
+    checked with Supabase here: returns that person's user id, and the endpoints then only touch their own
+    projects, jobs and files. The old shared password (WORKER_SHARED_SECRET, if set) still works and returns
+    None, meaning a trusted server call. Anything else is refused, because every job spends money."""
+    import hmac
+
+    auth = request.headers.get("authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    shared = os.environ.get("WORKER_SHARED_SECRET", "")
+    if shared and hmac.compare_digest(auth.encode(), f"Bearer {shared}".encode()):
+        return None
+    if token.count(".") == 2:  # a JWT; Supabase says whose it is (and that it is real and not expired)
+        try:
+            user = _sb().auth.get_user(token)
+            if user and user.user and user.user.id:
+                return str(user.user.id)
+        except Exception as e:  # noqa: BLE001
+            print(f"token check failed: {e!r}", flush=True)
+    raise HTTPException(status_code=401, detail="unauthorized")
+
+
+def _owner(body_owner, uid: str | None) -> str:
+    """The owner a request acts for: the signed-in person, never someone else named in the body."""
+    if uid is not None and str(body_owner or uid) != uid:
+        raise HTTPException(status_code=403, detail="not your project")
+    return uid if uid is not None else str(body_owner or "")
+
 
 EXPORT_SIZES = {"720p": (720, 1280), "1080p": (1080, 1920), "4k": (2160, 3840)}
 
@@ -3613,19 +3629,19 @@ def export_size(path: str, res: str):
                                          {"content-type": "video/mp4", "upsert": "true"})
 
 
-def _resize_job(req: dict):
+def _resize_job(req: dict, uid: str | None = None):
     """The web app checked the signed-in user owns the video; start the size change."""
-    owner_id, path, res = str(req.get("owner_id", "")), str(req.get("path", "")), req.get("res")
+    owner_id, path, res = _owner(req.get("owner_id"), uid), str(req.get("path", "")), req.get("res")
     if res not in EXPORT_SIZES or not path.startswith(f"{owner_id}/") or ".." in path or not path.endswith(".mp4"):
         raise HTTPException(status_code=400, detail="bad export")
     export_size.spawn(path, res)
     return {"ok": True}
 
 
-def _studio_job(req: dict):
+def _studio_job(req: dict, uid: str | None = None):
     """UGC Studio: the web app has checked the signed-in user owns the project and files (like the
     motion endpoint), so the job row is written here with the service key and started at once."""
-    owner_id, project_id = str(req.get("owner_id", "")), str(req.get("project_id", ""))
+    owner_id, project_id = _owner(req.get("owner_id"), uid), str(req.get("project_id", ""))
     job_type, inp = req.get("job_type"), req.get("input") or {}
     if job_type not in ("photo", "clip") or not isinstance(inp, dict):
         raise HTTPException(status_code=400, detail="bad job")
@@ -3647,25 +3663,22 @@ def _studio_job(req: dict):
 @app.function(image=web_image, secrets=secrets)
 @modal.fastapi_endpoint(method="POST")
 async def submit(request: Request):
-    """Called by the web app with {"job_id": ...}. Auth: Bearer WORKER_SHARED_SECRET."""
-    import hmac
-
-    auth = request.headers.get("authorization", "")
-    expected = f"Bearer {os.environ['WORKER_SHARED_SECRET']}"
-    if not hmac.compare_digest(auth.encode(), expected.encode()):
-        raise HTTPException(status_code=401, detail="unauthorized")
+    """Called by the web app with {"job_id": ...}. Auth: the signed-in person's Supabase token (see _caller)."""
+    uid = _caller(request)
     body = await request.json()
     if isinstance(body.get("resize"), dict):
-        return _resize_job(body["resize"])
+        return _resize_job(body["resize"], uid)
     if isinstance(body.get("studio"), dict):
-        return _studio_job(body["studio"])
+        return _studio_job(body["studio"], uid)
     if body.get("review") in ("approve", "redo"):
-        return _review_action(body["review"], str(body.get("job_id", "")))
+        return _review_action(body["review"], str(body.get("job_id", "")), uid)
     job_id = str(body.get("job_id", ""))
     job = (
-        _sb().table("generation_jobs").select("id, job_type, status")
+        _sb().table("generation_jobs").select("id, job_type, status, owner_id")
         .eq("id", job_id).maybe_single().execute()
     )
+    if job and job.data and uid is not None and job.data["owner_id"] != uid:
+        job = None
     if not job or not job.data or job.data["status"] != "queued":
         raise HTTPException(status_code=409, detail="job not found or not queued")
     if job.data["job_type"] == "script":
