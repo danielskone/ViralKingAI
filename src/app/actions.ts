@@ -608,7 +608,8 @@ export async function studioPhotos(formData: FormData) {
   redirect(`/studio?project=${project.id}${failure ? `&error=${encodeURIComponent(failure)}` : ""}`);
 }
 
-/** UGC Studio step 2: animate the picked photo into one short silent clip with text on it. */
+/** UGC Studio step 2: animate the picked photo into one short clip with text on it (silent on ViralKing,
+ * or with her talking on Muse 2). */
 export async function studioAnimate(formData: FormData) {
   const projectId = String(formData.get("project_id") ?? "");
   const imageId = String(formData.get("image_id") ?? "");
@@ -624,6 +625,9 @@ export async function studioAnimate(formData: FormData) {
   const failure = await submitStudioJob({
     project_id: projectId, owner_id: user.id, job_type: "clip",
     input: { image_path: photo.storage_path, image_id: photo.id, prompt, seconds, ...renderOptionsFrom(formData),
+             ...(formData.get("engine") === "muse"
+               ? { engine: "muse", speech: String(formData.get("speech") ?? "").replace(/\s+/g, " ").trim().slice(0, 300) || null }
+               : {}),
              ...captionFrom(formData.get("caption_title"), formData.get("caption_sub")) },
   });
   if (failure) await supabase.from("projects").update({ status: "failed" }).eq("id", projectId);

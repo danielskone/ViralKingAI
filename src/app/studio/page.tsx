@@ -33,6 +33,12 @@ export default async function StudioPage({ searchParams }: { searchParams: Promi
     video = exports?.[0] ? (await withUrls(supabase, exports))[0] : null;
   }
 
+  // Muse 2 dollars sent to Meta this month (the worker marks each clip it sends with muse_charged).
+  const monthStart = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString();
+  const { data: museJobs } = await supabase.from("generation_jobs").select("input")
+    .eq("job_type", "clip").gte("created_at", monthStart).not("input->muse_charged", "is", null);
+  const museSpent = (museJobs ?? []).reduce((t, r) => t + Number((r.input as { muse_charged?: number } | null)?.muse_charged ?? 0), 0);
+
   return (
     <AppShell>
       <Studio
@@ -43,6 +49,7 @@ export default async function StudioPage({ searchParams }: { searchParams: Promi
         photos={photos}
         video={video}
         error={error}
+        museSpent={Math.round(museSpent * 100) / 100}
       />
     </AppShell>
   );
