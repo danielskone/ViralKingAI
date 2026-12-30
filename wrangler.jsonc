@@ -3,6 +3,9 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "viralkingai",
   "main": ".open-next/worker.js",
+  // Keep the free viralkingai.<account>.workers.dev address switched on at every deploy.
+  "workers_dev": true,
+  "preview_urls": true,
   "compatibility_date": "2026-12-29",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
