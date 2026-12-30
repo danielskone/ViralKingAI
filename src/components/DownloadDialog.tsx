@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { studioDownload, studioStartDownload } from "@/app/actions";
+import { createClient } from "@/lib/supabase/client";
 
 const SIZES = [
   { id: "720p", label: "720P", secs: 15 },
@@ -44,10 +45,15 @@ export default function DownloadDialog({ path, onClose }: { path: string; onClos
       if (cancelled.current) return clearInterval(tick);
       setPct(Math.min(95, Math.round(((Date.now() - t0) / est) * 95)));
     }, 250);
+    // Wait for the file by asking storage directly from the browser, not through the app's
+    // server, so a long 4K export doesn't run hundreds of server calls.
+    const supabase = createClient();
+    const sized = `${path.slice(0, -4)}-${size}.mp4`;
     while (!cancelled.current && Date.now() - t0 < 10 * 60 * 1000) {
-      await new Promise((r) => setTimeout(r, 3000));
+      await new Promise((r) => setTimeout(r, 4000));
       if (cancelled.current) break;
-      const r = await studioDownload(path, size);
+      const { data } = await supabase.storage.from("media").createSignedUrl(sized, 3600, { download: `viralking-${size}.mp4` });
+      const r = { url: data?.signedUrl };
       if (r.url) {
         clearInterval(tick);
         setPct(100);
