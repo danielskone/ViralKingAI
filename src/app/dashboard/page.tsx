@@ -3,7 +3,7 @@ import AppShell from "@/components/AppShell";
 import Composer from "@/components/Composer";
 import { myScripts } from "@/lib/my-scripts";
 import { createClient, getSessionUser } from "@/lib/supabase/server";
-import { isVideo, needsThumb, withUrls } from "@/lib/library";
+import { hasThumb, isVideo, needsThumb, withUrls } from "@/lib/library";
 import ThumbBackfill from "@/components/ThumbBackfill";
 import WelcomeCard from "@/components/WelcomeCard";
 import { Crown, Film } from "@/components/icons";
@@ -19,14 +19,14 @@ export default async function Dashboard() {
     getSessionUser(),
     supabase.from("assets").select("id, kind, storage_path, thumb_path, file_name, mime_type").in("kind", ["product", "avatar"]).order("created_at", { ascending: false }),
     supabase.from("projects").select("id, title, aspect_ratio, status, updated_at").order("updated_at", { ascending: false }).limit(24),
-    supabase.from("assets").select("project_id, kind, storage_path, thumb_path, mime_type, created_at").in("kind", ["generated_clip", "image"]).not("project_id", "is", null).order("created_at", { ascending: false }),
+    supabase.from("assets").select("id, project_id, kind, storage_path, thumb_path, mime_type, created_at").in("kind", ["generated_clip", "image"]).not("project_id", "is", null).order("created_at", { ascending: false }),
   ]);
   // Motion library for Motion control: the videos uploaded to the library.
   const { data: motionRows } = await supabase.from("assets").select("id, kind, storage_path, thumb_path, file_name, mime_type")
     .eq("kind", "video").is("project_id", null).order("created_at", { ascending: false }).limit(40);
 
   // Cover for each project: newest generated clip, else first photo.
-  const covers = new Map<string, { storage_path: string; thumb_path: string | null; kind: string; mime_type: string | null }>();
+  const covers = new Map<string, { id: string; storage_path: string; thumb_path: string | null; kind: string; mime_type: string | null }>();
   for (const m of media ?? []) {
     const cur = covers.get(m.project_id!);
     if (!cur || (cur.kind !== "generated_clip" && m.kind === "generated_clip")) covers.set(m.project_id!, m);
@@ -84,7 +84,10 @@ export default async function Dashboard() {
               return (
                 <Link key={p.id} href={`/projects/${p.id}`} className="group overflow-hidden rounded-2xl border border-border bg-card transition hover:border-gold/60">
                   <div className="relative aspect-[4/5] bg-panel">
-                    {c?.url && isVideo(c.kind, c.mime_type) ? (
+                    {c?.url && isVideo(c.kind, c.mime_type) && hasThumb(c) ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={c.thumb} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover transition group-hover:scale-[1.03]" />
+                    ) : c?.url && isVideo(c.kind, c.mime_type) ? (
                       // No autoplay: on a phone signal, several playing videos stall the whole page.
                       <video src={`${c.url}#t=0.1`} muted playsInline preload="metadata" className="h-full w-full object-cover" />
                     ) : c?.url ? (
@@ -109,7 +112,9 @@ export default async function Dashboard() {
           </div>
         )}
       </section>
-      {lib.some(needsThumb) && <ThumbBackfill userId={user!.id} items={lib.filter(needsThumb).map((i) => ({ id: i.id, url: i.url }))} />}
+      {[...lib, ...motions, ...coverList].some(needsThumb) && (
+        <ThumbBackfill userId={user!.id} items={[...lib, ...motions, ...coverList].filter(needsThumb).map((i) => ({ id: i.id, url: i.url, video: isVideo(i.kind, i.mime_type) }))} />
+      )}
     </AppShell>
   );
 }

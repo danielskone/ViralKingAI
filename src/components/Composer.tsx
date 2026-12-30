@@ -116,7 +116,8 @@ function MotionPicker({ items, value, onChange, userId }: { items: Item[]; value
               <button type="button" key={i.id} onClick={() => { onChange(i.id); setOpen(false); }}
                 {...hover}
                 className={"relative aspect-[9/16] overflow-hidden rounded-xl border bg-black " + (i.id === value ? "border-gold" : "border-border hover:border-gold/60")}>
-                {i.url && <video src={`${i.url}#t=0.1`} muted loop playsInline preload="metadata" className="absolute inset-0 h-full w-full object-cover" />}
+                {i.url && <video src={`${i.url}#t=0.1`} poster={i.thumb && i.thumb !== i.url ? i.thumb : undefined} muted loop playsInline
+                  preload={i.thumb && i.thumb !== i.url ? "none" : "metadata"} className="absolute inset-0 h-full w-full object-cover" />}
                 <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/80 to-transparent px-1.5 pb-1 pt-3 text-left text-[10px] text-white">
                   {(i.file_name ?? `Motion ${items.length - n}`).replace(/\.[a-z0-9]+$/i, "")}
                 </span>
