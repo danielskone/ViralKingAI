@@ -108,7 +108,7 @@ function Working({ label, stage }: { label: string; stage?: string }) {
 
 export default function Studio({ products, avatars, project, jobs, photos, video, error }: {
   products: Item[]; avatars: Item[]; project: { id: string; title: string } | null; jobs: StudioJob[];
-  photos: { id: string; url?: string }[]; video: { url?: string; storage_path?: string } | null; error?: string;
+  photos: { id: string; url?: string; thumb?: string }[]; video: { url?: string; storage_path?: string } | null; error?: string;
 }) {
   const router = useRouter();
   const photoJob = jobs.find((j) => j.job_type === "photo");
@@ -243,7 +243,7 @@ export default function Studio({ products, avatars, project, jobs, photos, video
                       className={"relative aspect-[9/16] overflow-hidden rounded-2xl border-2 bg-panel transition " +
                         (choice === p.id ? "border-gold gold-ring" : "border-transparent hover:border-border")}>
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      {p.url && <img src={p.url} alt="" className="h-full w-full object-cover" />}
+                      {p.url && <img src={p.thumb ?? p.url} alt="" className="h-full w-full object-cover" />}
                       {choice === p.id && <span className="gold-bg absolute right-2 top-2 rounded-full p-1 text-black"><Check className="h-3.5 w-3.5" /></span>}
                     </button>
                   ))}

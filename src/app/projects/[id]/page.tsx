@@ -5,7 +5,8 @@ import Uploader from "@/components/Uploader";
 import JobsPanel from "@/components/JobsPanel";
 import { createClient, getSessionUser } from "@/lib/supabase/server";
 import { latestRun } from "@/lib/jobs";
-import { isVideo, withUrls } from "@/lib/library";
+import { hasThumb, isVideo, needsThumb, withUrls } from "@/lib/library";
+import ThumbBackfill from "@/components/ThumbBackfill";
 import { deleteAsset, deleteProject, reviewPhoto, startGeneration } from "@/app/actions";
 import { Arrow, Box, Film, Trash, User } from "@/components/icons";
 import DeleteButton from "@/components/DeleteButton";
@@ -157,7 +158,7 @@ export default async function ProjectPage({
               <div className="space-y-3">
                 <h2 className="eyebrow">Your full video</h2>
                 <div className={"gold-ring overflow-hidden rounded-2xl border border-gold/50 bg-black " + (tall ? "mx-auto max-w-sm" : "")}>
-                  {full.url && <video src={full.url} controls playsInline preload="metadata" className={"w-full " + ratioClass + " object-contain"} />}
+                  {full.url && <video src={full.url} poster={hasThumb(full) ? full.thumb : undefined} controls playsInline preload={hasThumb(full) ? "none" : "metadata"} className={"w-full " + ratioClass + " object-contain"} />}
                   <div className="flex items-center justify-between gap-4 px-3 py-3 text-sm">
                     {full.saveUrl && (
                       <a href={full.saveUrl} download className="rounded-full bg-gold px-4 py-2 font-medium text-black hover:opacity-90">Save full video</a>
@@ -174,7 +175,7 @@ export default async function ProjectPage({
               <div className={"grid gap-4 " + (tall ? "grid-cols-2" : "grid-cols-1")}>
                 {scenes.map((c) => (
                   <div key={c.id} className="gold-ring overflow-hidden rounded-2xl border border-gold/30 bg-black">
-                    {c.url && <video src={c.url} controls playsInline loop preload="metadata" className={"w-full " + ratioClass + " object-contain"} />}
+                    {c.url && <video src={c.url} poster={hasThumb(c) ? c.thumb : undefined} controls playsInline loop preload={hasThumb(c) ? "none" : "metadata"} className={"w-full " + ratioClass + " object-contain"} />}
                     <div className="flex items-center justify-between gap-4 px-3 py-3 text-sm">
                       {c.saveUrl && (
                         <a href={c.saveUrl} download className="rounded-full bg-gold px-4 py-2 font-medium text-black hover:opacity-90">Save video</a>
@@ -274,7 +275,7 @@ export default async function ProjectPage({
                           // eslint-disable-next-line @next/next/no-img-element
                           <img src={a.thumb} alt={a.file_name ?? ""} loading="lazy" decoding="async" className="h-full w-full object-cover" />
                         )}
-                        {a.url && isVideo(a.kind, a.mime_type) && <video src={a.url} muted preload="metadata" className="h-full w-full object-cover" />}
+                        {a.url && isVideo(a.kind, a.mime_type) && <video src={a.url} poster={hasThumb(a) ? a.thumb : undefined} muted preload={hasThumb(a) ? "none" : "metadata"} className="h-full w-full object-cover" />}
                         {a.url && a.kind === "audio" && <audio src={a.url} controls className="mt-8 w-full" />}
                       </div>
                       <form action={deleteAsset} className="absolute right-1.5 top-1.5 opacity-0 transition group-hover:opacity-100">
@@ -291,6 +292,9 @@ export default async function ProjectPage({
           </section>
         </div>
       </div>
+      {assets.some(needsThumb) && (
+        <ThumbBackfill userId={user.id} items={assets.filter(needsThumb).map((a) => ({ id: a.id, url: a.url, video: isVideo(a.kind, a.mime_type) }))} />
+      )}
     </AppShell>
   );
 }

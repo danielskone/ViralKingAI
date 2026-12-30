@@ -2,7 +2,7 @@ import Link from "next/link";
 import AppShell from "@/components/AppShell";
 import LibraryUpload from "@/components/LibraryUpload";
 import { createClient, getSessionUser } from "@/lib/supabase/server";
-import { isVideo, needsThumb, withUrls } from "@/lib/library";
+import { hasThumb, isVideo, needsThumb, withUrls } from "@/lib/library";
 import ThumbBackfill from "@/components/ThumbBackfill";
 import ProductLink from "@/components/ProductLink";
 import { deleteLibraryItem, toggleLike } from "@/app/actions";
@@ -42,7 +42,7 @@ export default async function MediaPage({ searchParams }: { searchParams: Promis
   let items = await withUrls(supabase, data ?? []);
   if (type === "images") items = items.filter((i) => !isVideo(i.kind, i.mime_type));
   if (type === "videos") items = items.filter((i) => isVideo(i.kind, i.mime_type));
-  const missing = items.filter(needsThumb).map((i) => ({ id: i.id, url: i.url }));
+  const missing = items.filter(needsThumb).map((i) => ({ id: i.id, url: i.url, video: isVideo(i.kind, i.mime_type) }));
   const copy = COPY[tab];
   const portrait = tab === "avatars" || tab === "products";
 
@@ -74,7 +74,8 @@ export default async function MediaPage({ searchParams }: { searchParams: Promis
             <div key={i.id} className="group relative overflow-hidden rounded-2xl border border-border bg-card transition hover:border-gold/60">
               <div className="aspect-[4/5] bg-panel">
                 {i.url && isVideo(i.kind, i.mime_type) ? (
-                  <video src={i.url} controls playsInline preload="metadata" className="h-full w-full object-cover" />
+                  // With a preview image the video only downloads when played.
+                  <video src={i.url} poster={hasThumb(i) ? i.thumb : undefined} controls playsInline preload={hasThumb(i) ? "none" : "metadata"} className="h-full w-full object-cover" />
                 ) : i.url ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={i.thumb} alt={i.file_name ?? ""} loading={idx < 10 ? "eager" : "lazy"} decoding="async" className="h-full w-full object-cover" />
