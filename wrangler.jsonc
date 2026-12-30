@@ -1,0 +1,11 @@
+// Cloudflare Workers config (free plan host). Build + deploy: npm run deploy
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "viralkingai",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-29",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  "upload_source_maps": true,
+  "observability": { "enabled": true }
+}
